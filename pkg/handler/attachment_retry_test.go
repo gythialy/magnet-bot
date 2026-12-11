@@ -43,9 +43,10 @@ func (c *fakeClock) Now() time.Time { return c.at }
 func (c *fakeClock) Advance(d time.Duration) { c.at = c.at.Add(d) }
 
 type fakeConverter struct {
-	data  []byte
-	err   error
-	calls []string
+	data   []byte
+	err    error
+	calls  []string
+	assets [][]noticeAsset
 }
 
 func (f *fakeConverter) FetchPDF(_ context.Context, u string) ([]byte, error) {
@@ -55,6 +56,12 @@ func (f *fakeConverter) FetchPDF(_ context.Context, u string) ([]byte, error) {
 
 func (f *fakeConverter) FetchHTMLToPDF(_ context.Context, content string) ([]byte, error) {
 	f.calls = append(f.calls, content)
+	return f.data, f.err
+}
+
+func (f *fakeConverter) FetchHTMLToPDFWithAssets(_ context.Context, content string, assets []noticeAsset) ([]byte, error) {
+	f.calls = append(f.calls, content)
+	f.assets = append(f.assets, assets)
 	return f.data, f.err
 }
 

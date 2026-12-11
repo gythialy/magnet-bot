@@ -99,21 +99,18 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 	// URL would render the placeholder, while a normal page keeps the exact
 	// page the URL conversion already produces.
 	htmlContent := ""
+	var assets []noticeAsset
 	if loginGated {
-		docTitle := noticeTitle
-		if docTitle == "" {
-			docTitle = parsedURL.Path
-		}
-		htmlContent, _ = c.resolveNoticeHTML(ctx, parsedURL.String(), docTitle)
+		htmlContent, assets, _ = c.resolveNoticeHTML(ctx, doc, parsedURL.String())
 		if htmlContent == "" {
-			c.Logger.Debug().Str("url", parsedURL.String()).Msg("no cached or api notice body; converting url")
+			c.Logger.Debug().Str("url", parsedURL.String()).Msg("login-gated page not revealed; converting url")
 		}
 	}
 
 	submitCtx, cancel := context.WithTimeout(ctx, conversionSubmitTimeout)
 	defer cancel()
 
-	requestID, err := c.submitConversion(submitCtx, kind, request.Message, htmlContent)
+	requestID, err := c.submitConversion(submitCtx, kind, request.Message, htmlContent, assets)
 	if err != nil {
 		c.Logger.Error().Stack().Err(err).Msg("submit conversion")
 		c.editConversionFailure(ctx, chatID, placeholder.ID, label)
@@ -125,21 +122,22 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 }
 
 // submitConversion asks Gotenberg to convert one notice into the requested
-// type. A non-empty htmlContent means the caller already resolved a full
-// document for a login-gated page, so the HTML form is used; the empty form
-// keeps the historical URL conversion. The switch mirrors the two conversion
-// kinds exactly; an unknown kind is a programming error rather than a
-// conversion that silently never starts.
-func (c *BotContext) submitConversion(ctx context.Context, kind model.FileType, noticeURL, htmlContent string) (string, error) {
+// type. A non-empty htmlContent means the caller already revealed a full
+// document for a login-gated page, so the HTML form is used with its
+// attached stylesheets; the empty form keeps the historical URL conversion
+// untouched. The switch mirrors the two conversion kinds exactly; an
+// unknown kind is a programming error rather than a conversion that
+// silently never starts.
+func (c *BotContext) submitConversion(ctx context.Context, kind model.FileType, noticeURL, htmlContent string, assets []noticeAsset) (string, error) {
 	switch kind {
 	case model.PDF:
 		if htmlContent != "" {
-			return c.Gotenberg.HtmlToPDF(ctx, htmlContent)
+			return c.Gotenberg.HtmlToPDFWithAssets(ctx, htmlContent, assets)
 		}
 		return c.Gotenberg.URLToPDF(ctx, noticeURL)
 	case model.IMG:
 		if htmlContent != "" {
-			return c.Gotenberg.HtmlToImage(ctx, htmlContent)
+			return c.Gotenberg.HtmlToImageWithAssets(ctx, htmlContent, assets)
 		}
 		return c.Gotenberg.URLToImage(ctx, noticeURL)
 	default:

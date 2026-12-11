@@ -124,17 +124,53 @@ func (g *GotenbergClient) URLToPDF(ctx context.Context, u string) (string, error
 	return requestID, nil
 }
 
-// HtmlToPDF asks Gotenberg to convert inline HTML and deliver the PDF to the
-// webhook. It mirrors URLToPDF so a login-gated notice can be converted from
-// the API body instead of its placeholder page.
-func (g *GotenbergClient) HtmlToPDF(ctx context.Context, content string) (string, error) {
+// noticeAsset is one same-origin file submitted beside index.html, so the
+// page's own stylesheets resolve inside Gotenberg's virtual file system
+// instead of being fetched from the notice host there.
+type noticeAsset struct {
+	name string
+	data []byte
+}
+
+// newHTMLRequest builds the HTML form request: index.html plus every asset
+// under its submitted file name (HTMLRequest.formDocuments maps each asset by
+// Filename, so href="notice.css" finds the attached notice.css).
+func newHTMLRequest(content string, assets []noticeAsset) (*gotenberg.HTMLRequest, error) {
 	index, err := document.FromString(fname, content)
+	if err != nil {
+		return nil, err
+	}
+	req := gotenberg.NewHTMLRequest(index)
+	if len(assets) > 0 {
+		docs := make([]document.Document, 0, len(assets))
+		for _, asset := range assets {
+			doc, err := document.FromBytes(asset.name, asset.data)
+			if err != nil {
+				return nil, err
+			}
+			docs = append(docs, doc)
+		}
+		req.Assets(docs...)
+	}
+	return req, nil
+}
+
+// HtmlToPDF asks Gotenberg to convert inline HTML and deliver the PDF to the
+// webhook. It mirrors URLToPDF so a login-gated notice can be converted as
+// the revealed page instead of its placeholder.
+func (g *GotenbergClient) HtmlToPDF(ctx context.Context, content string) (string, error) {
+	return g.HtmlToPDFWithAssets(ctx, content, nil)
+}
+
+// HtmlToPDFWithAssets is HtmlToPDF with same-origin files (the page's
+// stylesheets) attached so relative references resolve in Gotenberg.
+func (g *GotenbergClient) HtmlToPDFWithAssets(ctx context.Context, content string, assets []noticeAsset) (string, error) {
+	req, err := newHTMLRequest(content, assets)
 	if err != nil {
 		return "", err
 	}
 
 	requestID, hookURL := g.newWebhook()
-	req := gotenberg.NewHTMLRequest(index)
 	req.SetWebhookMethod(http.MethodPost)
 	req.UseWebhook(hookURL, hookURL)
 
@@ -149,13 +185,17 @@ func (g *GotenbergClient) HtmlToPDF(ctx context.Context, content string) (string
 // HtmlToImage asks Gotenberg to screenshot inline HTML and deliver it to the
 // webhook.
 func (g *GotenbergClient) HtmlToImage(ctx context.Context, content string) (string, error) {
-	index, err := document.FromString(fname, content)
+	return g.HtmlToImageWithAssets(ctx, content, nil)
+}
+
+// HtmlToImageWithAssets is HtmlToImage with same-origin files attached.
+func (g *GotenbergClient) HtmlToImageWithAssets(ctx context.Context, content string, assets []noticeAsset) (string, error) {
+	req, err := newHTMLRequest(content, assets)
 	if err != nil {
 		return "", err
 	}
 
 	requestID, hookURL := g.newWebhook()
-	req := gotenberg.NewHTMLRequest(index)
 	req.ScreenshotOptimizeForSpeed()
 	req.SetWebhookMethod(http.MethodPost)
 	req.UseWebhook(hookURL, hookURL)
@@ -221,10 +261,15 @@ func fetchPDFBytes(resp *http.Response, started time.Time) ([]byte, error) {
 }
 
 // FetchHTMLToPDF converts inline HTML to PDF and returns the file itself. It
-// mirrors FetchPDF so the push pipeline can attach a login-gated notice's API
-// body instead of its placeholder page.
+// mirrors FetchPDF so the push pipeline can attach a login-gated notice as
+// the revealed page instead of its placeholder.
 func (g *GotenbergClient) FetchHTMLToPDF(ctx context.Context, content string) ([]byte, error) {
-	index, err := document.FromString(fname, content)
+	return g.FetchHTMLToPDFWithAssets(ctx, content, nil)
+}
+
+// FetchHTMLToPDFWithAssets is FetchHTMLToPDF with same-origin files attached.
+func (g *GotenbergClient) FetchHTMLToPDFWithAssets(ctx context.Context, content string, assets []noticeAsset) ([]byte, error) {
+	req, err := newHTMLRequest(content, assets)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +277,7 @@ func (g *GotenbergClient) FetchHTMLToPDF(ctx context.Context, content string) ([
 	started := time.Now()
 	ctx, failure := withTransportRecorder(ctx)
 
-	resp, err := g.client.Send(ctx, gotenberg.NewHTMLRequest(index))
+	resp, err := g.client.Send(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("convert html failed after %s: %w",
 			time.Since(started).Round(time.Millisecond), describeTransportError(failure, err))
