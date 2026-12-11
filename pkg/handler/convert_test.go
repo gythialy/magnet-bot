@@ -50,6 +50,14 @@ type fakeTelegram struct {
 	// failSendFor makes sendMessage fail for the listed chat ids. The nil zero
 	// value keeps every existing test on the success path.
 	failSendFor map[int64]bool
+	// failMethods makes the named Bot API methods fail. It is checked before
+	// failSendFor so a per-method failure wins when both are set.
+	failMethods map[string]bool
+	// failFirst makes the first call of the named method fail only. Delivery
+	// deletes the placeholder twice around the upload, so the retry case
+	// needs a failure that lifts after the first attempt.
+	failFirst map[string]bool
+	seen      map[string]bool
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -72,17 +80,32 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		chatID, _ = strconv.ParseInt(values[0], 10, 64)
 	}
 
+	method := path.Base(r.URL.Path)
+
 	f.mu.Lock()
 	f.calls = append(f.calls, telegramCall{
-		method: path.Base(r.URL.Path),
+		method: method,
 		form:   r.MultipartForm.Value,
 	})
-	fail := f.failSendFor[chatID]
+	fail := f.failMethods[method] || f.failSendFor[chatID]
+	if f.failFirst[method] && !f.seen[method] {
+		fail = true
+	}
+	if f.seen == nil {
+		f.seen = make(map[string]bool)
+	}
+	f.seen[method] = true
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	if fail {
 		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"synthetic send failure"}`)
+		return
+	}
+	// deleteMessage answers a bare bool in the real API; a message object
+	// would fail the client's decode and masquerade as a delete failure.
+	if method == "deleteMessage" {
+		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 		return
 	}
 	_, _ = fmt.Fprintf(w,
@@ -99,6 +122,30 @@ func (f *fakeTelegram) failFor(chatID int64) {
 		f.failSendFor = make(map[int64]bool)
 	}
 	f.failSendFor[chatID] = true
+}
+
+// failForMethod makes the fake reject every call of one Bot API method, such
+// as deleteMessage or sendPhoto.
+func (f *fakeTelegram) failForMethod(method string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failMethods == nil {
+		f.failMethods = make(map[string]bool)
+	}
+	f.failMethods[method] = true
+}
+
+// failFirstForMethod makes the fake reject only the first call of one Bot API
+// method, so a second attempt through the same code path succeeds.
+func (f *fakeTelegram) failFirstForMethod(method string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failFirst == nil {
+		f.failFirst = make(map[string]bool)
+	}
+	f.failFirst[method] = true
 }
 
 // ofMethod returns the recorded calls for one Bot API method.

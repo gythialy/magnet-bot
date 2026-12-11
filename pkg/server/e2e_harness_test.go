@@ -187,12 +187,11 @@ func e2ePage(t *testing.T, baseURL, initData string) *rod.Page {
 	}
 
 	// A fresh context keeps localStorage (the "seen" watermark) out of the next
-	// spec; a build without context support still gets a page.
-	contextBrowser := browser
-	if ctx, err := browser.Incognito(); err == nil {
-		contextBrowser = ctx
-	} else {
-		t.Logf("e2e: incognito unavailable (%v), reusing one context", err)
+	// spec; reusing the shared context would leak it across specs, so a build
+	// without context support skips instead of running polluted.
+	contextBrowser, err := browser.Incognito()
+	if err != nil {
+		t.Skipf("e2e: incognito unavailable (%v); a shared context would leak state between specs", err)
 	}
 
 	page, err := contextBrowser.Timeout(e2ePageTimeout).Page(proto.TargetCreateTarget{URL: target})
@@ -372,10 +371,38 @@ func e2eWaitTrue(t *testing.T, page *rod.Page, expr string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s never became true within %s", expr, e2ePageTimeout)
+			t.Fatalf("%s never became true within %s; boot state where=%q gateHidden=%v shellHidden=%v route=%q initDataSet=%v",
+				expr, e2ePageTimeout, e2eBootState(t, page, "location.hash"),
+				e2eBootHidden(t, page, "app-gate"), e2eBootHidden(t, page, "app-shell"),
+				e2eBootState(t, page, "window.MagnetApp && window.MagnetApp.state.route || ''"),
+				e2eBootState(t, page, "window.MagnetApp && window.MagnetApp.state.initData || ''") != "")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// e2eBootState reads one boot diagnostic string, empty when the page or the
+// app is not there yet.
+func e2eBootState(t *testing.T, page *rod.Page, expr string) string {
+	t.Helper()
+
+	res, err := page.Eval(expr)
+	if err != nil {
+		return ""
+	}
+	return res.Value.Str()
+}
+
+// e2eBootHidden reports whether one boot element is hidden, false when it is
+// absent.
+func e2eBootHidden(t *testing.T, page *rod.Page, id string) bool {
+	t.Helper()
+
+	res, err := page.Eval("(id) => { const el = document.getElementById(id); return !!el && el.hidden; }", id)
+	if err != nil {
+		return false
+	}
+	return res.Value.Bool()
 }
 
 func e2eText(t *testing.T, page *rod.Page, selector string) string {
