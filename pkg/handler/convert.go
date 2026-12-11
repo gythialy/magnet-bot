@@ -159,6 +159,10 @@ func conversionFormat(kind model.FileType) (extension, label string, ok bool) {
 	}
 }
 
+// errUnsupportedWebhookType is returned in place of a file when a webhook
+// request carries a type the delivery switch does not know.
+var errUnsupportedWebhookType = errors.New("unsupported webhook conversion type")
+
 // editConversionFailure replaces the placeholder when Gotenberg rejects the
 // job. The edit is best effort: a failure here is logged and does not change
 // the error the caller already received.

@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gythialy/magnet/pkg/config"
 	"github.com/gythialy/magnet/pkg/model"
@@ -54,4 +56,243 @@ func TestWebhookRouting(t *testing.T) {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
 		}
 	})
+}
+
+// TestWebhookDeliverSuccess pins the happy path: the placeholder is deleted
+// and the converted file is sent for both kinds.
+func TestWebhookDeliverSuccess(t *testing.T) {
+	tests := []struct {
+		name     string
+		kind     model.FileType
+		method   string
+		fileName string
+	}{
+		{name: "pdf", kind: model.PDF, method: "sendDocument", fileName: "notice.pdf"},
+		{name: "img", kind: model.IMG, method: "sendPhoto", fileName: "notice.png"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			telegram := newFakeTelegram(t)
+			gotenberg := newFakeGotenberg(t)
+			botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+			webhooker := newWebhooker(botContext)
+
+			webhooker.deliver(model.RequestInfo{
+				ChatId:         testConversionChatID,
+				MessageId:      testConversionMessageID,
+				Message:        "https://notice.example/42",
+				FileName:       tt.fileName,
+				Type:           tt.kind,
+				ReplyMessageId: testConversionReplyID,
+			}, []byte("converted-bytes"))
+
+			deletes := telegram.ofMethod("deleteMessage")
+			if len(deletes) != 1 {
+				t.Fatalf("deleteMessage calls = %d, want 1 on a clean delivery", len(deletes))
+			}
+			if got := deletes[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+				t.Errorf("delete chat_id = %q, want %d", got, testConversionChatID)
+			}
+			if got := deletes[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
+				t.Errorf("delete message_id = %q, want %d", got, testConversionMessageID)
+			}
+
+			sent := telegram.ofMethod(tt.method)
+			if len(sent) != 1 {
+				t.Fatalf("%s calls = %d, want 1", tt.method, len(sent))
+			}
+			if got := sent[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+				t.Errorf("send chat_id = %q, want %d", got, testConversionChatID)
+			}
+			if edits := telegram.ofMethod("editMessageText"); len(edits) != 0 {
+				t.Fatalf("editMessageText calls = %d, want 0 on success", len(edits))
+			}
+		})
+	}
+}
+
+// TestWebhookDeliverRetriesDeleteAfterSend proves a delete Telegram refused
+// before the upload is retried once the file is on its way, so a successful
+// conversion never leaves the placeholder behind.
+func TestWebhookDeliverRetriesDeleteAfterSend(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failFirstForMethod("deleteMessage")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) < 2 {
+		t.Fatalf("deleteMessage calls = %d, want at least 2 (initial attempt plus retry)", len(deletes))
+	}
+	if sent := telegram.ofMethod("sendPhoto"); len(sent) != 1 {
+		t.Fatalf("sendPhoto calls = %d, want 1", len(sent))
+	}
+	if edits := telegram.ofMethod("editMessageText"); len(edits) != 0 {
+		t.Fatalf("editMessageText calls = %d, want 0 when the retry deletes the placeholder", len(edits))
+	}
+}
+
+// TestWebhookDeliverPersistentDeleteFailureEditsPlaceholder proves that when
+// both deletes are refused the placeholder is edited to a short note instead
+// of keeping the stale "please wait" text.
+func TestWebhookDeliverPersistentDeleteFailureEditsPlaceholder(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failForMethod("deleteMessage")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.pdf",
+		Type:           model.PDF,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) < 2 {
+		t.Fatalf("deleteMessage calls = %d, want at least 2 (initial attempt plus retry)", len(deletes))
+	}
+	if sent := telegram.ofMethod("sendDocument"); len(sent) != 1 {
+		t.Fatalf("sendDocument calls = %d, want 1", len(sent))
+	}
+	edits := telegram.ofMethod("editMessageText")
+	if len(edits) != 1 {
+		t.Fatalf("editMessageText calls = %d, want 1 fallback note", len(edits))
+	}
+	if got := edits[0].form.Get("text"); got != "Converted file sent above." {
+		t.Fatalf("fallback text = %q, want %q", got, "Converted file sent above.")
+	}
+	if got := edits[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
+		t.Fatalf("fallback edit message_id = %q, want %d", got, testConversionMessageID)
+	}
+}
+
+// TestWebhookDeliverSendFailureEditsPlaceholder proves a rejected upload swaps
+// the placeholder for the shared failure notice instead of stranding it.
+func TestWebhookDeliverSendFailureEditsPlaceholder(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failForMethod("sendPhoto")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	edits := telegram.ofMethod("editMessageText")
+	if len(edits) != 1 {
+		t.Fatalf("editMessageText calls = %d, want 1 failure notice", len(edits))
+	}
+	const wantText = "Converting to IMG failed. Please try again later."
+	if got := edits[0].form.Get("text"); got != wantText {
+		t.Fatalf("failure text = %q, want %q", got, wantText)
+	}
+	if got := edits[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
+		t.Fatalf("failure edit message_id = %q, want %d", got, testConversionMessageID)
+	}
+	if got := edits[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+		t.Fatalf("failure edit chat_id = %q, want %d", got, testConversionChatID)
+	}
+}
+
+// TestWebhookDeliverWaitsForWorker proves a full pool queues the delivery
+// instead of dropping it: once a slot frees up the file is still sent.
+func TestWebhookDeliverWaitsForWorker(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	for range webhookMaxWorkers {
+		webhooker.sem <- struct{}{}
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		for range webhookMaxWorkers {
+			<-webhooker.sem
+		}
+	}()
+
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.pdf",
+		Type:           model.PDF,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if sent := telegram.ofMethod("sendDocument"); len(sent) != 1 {
+		t.Fatalf("sendDocument calls = %d, want 1 after a worker freed up", len(sent))
+	}
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) == 0 {
+		t.Fatal("deleteMessage calls = 0, want the queued delivery to clean up")
+	}
+}
+
+// TestWebhookDeliverWaitsWhileFull proves a delivery queues behind a full
+// pool instead of being dropped: nothing is sent or edited while it waits,
+// and releasing one slot lets it deliver.
+func TestWebhookDeliverWaitsWhileFull(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	for range webhookMaxWorkers {
+		webhooker.sem <- struct{}{}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		webhooker.deliver(model.RequestInfo{
+			ChatId:         testConversionChatID,
+			MessageId:      testConversionMessageID,
+			Message:        "https://notice.example/42",
+			FileName:       "notice.png",
+			Type:           model.IMG,
+			ReplyMessageId: testConversionReplyID,
+		}, []byte("converted-bytes"))
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("deliver returned while the pool was still full")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if sent := telegram.ofMethod("sendPhoto"); len(sent) != 0 {
+		t.Fatalf("sendPhoto calls = %d while queued, want 0", len(sent))
+	}
+	if edits := telegram.ofMethod("editMessageText"); len(edits) != 0 {
+		t.Fatalf("editMessageText calls = %d while queued, want 0", len(edits))
+	}
+
+	<-webhooker.sem
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deliver did not finish after a worker freed up")
+	}
+	if sent := telegram.ofMethod("sendPhoto"); len(sent) != 1 {
+		t.Fatalf("sendPhoto calls = %d, want 1 after a worker freed up", len(sent))
+	}
 }

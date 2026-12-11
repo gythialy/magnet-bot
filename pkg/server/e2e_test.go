@@ -417,10 +417,13 @@ func TestE2ESettingsGroupSeparators(t *testing.T) {
 
 	page := e2ePage(t, base, initData)
 
-	// The SDK reads the signed init data from the URL hash while booting;
-	// replacing the hash earlier would leave the app on its gate and the
-	// settings view would never mount.
-	e2eWaitTrue(t, page, `() => !document.getElementById('app-shell').hidden`)
+	// The shell is never hidden in the static HTML, so it cannot prove boot
+	// finished; init() sets an empty hash to #/today and route() mounts it.
+	e2eWaitTrue(t, page, `() => {
+		const app = window.MagnetApp;
+		return !!app && !!app.state.initData &&
+			app.state.route === 'today' && window.location.hash === '#/today';
+	}`)
 
 	// lastVisibleChild is shared by the probes below: hidden rows still take
 	// part in :last-child, so the rule owner is the last *visible* one.
@@ -464,7 +467,9 @@ func TestE2ESettingsGroupSeparators(t *testing.T) {
 
 	for _, route := range []string{"settings", "admin"} {
 		page.MustEval(`(name) => { window.location.hash = '#/' + name; }`, route)
-		e2eWaitTrue(t, page, `() => document.querySelectorAll('#view-`+route+` .group').length > 0`)
+		e2eWaitTrue(t, page, `() => window.location.hash === '#/`+route+`' &&
+			window.MagnetApp.state.route === '`+route+`' &&
+			document.querySelectorAll('#view-`+route+` .group').length > 0`)
 		if route == "admin" {
 			e2eWaitTrue(t, page, `() => !document.querySelector('#view-admin [data-slot="content"]').hidden`)
 		}

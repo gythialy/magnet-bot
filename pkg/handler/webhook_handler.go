@@ -2,8 +2,10 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -13,6 +15,9 @@ import (
 const (
 	webhookMaxBodyBytes = 20 << 20 // 20MB, matching Telegram document upload limit
 	webhookMaxWorkers   = 10
+	// webhookDeliveryTimeout bounds how long a queued delivery waits for a
+	// free worker; beyond it the placeholder is edited instead of dropped.
+	webhookDeliveryTimeout = 30 * time.Second
 )
 
 type webhooker struct {
@@ -55,21 +60,20 @@ func (wh *webhooker) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
 // deliver replaces the "please wait" message with the converted file.
 func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
+	// Queue instead of dropping: a full pool is a busy machine, not a dead
+	// conversion, and the placeholder must not outlive a file that arrived.
 	select {
 	case wh.sem <- struct{}{}:
 		defer func() { <-wh.sem }()
-	default:
-		wh.ctx.Logger.Warn().Msg("webhook worker pool full, dropping request")
+	case <-time.After(webhookDeliveryTimeout):
+		wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("type", int(req.Type)).
+			Msg("webhook worker pool full, giving up delivery")
+		wh.editDeliveryFailure(req)
 		return
 	}
 
 	ctx := wh.ctx.context()
-	if _, err := wh.ctx.Bot.DeleteMessage(ctx, &bot.DeleteMessageParams{
-		ChatID:    req.ChatId,
-		MessageID: req.MessageId,
-	}); err != nil {
-		wh.ctx.Logger.Error().Msgf("Failed to delete message: %v", err)
-	}
+	deleted := wh.deletePlaceholder(ctx, req.ChatId, req.MessageId)
 
 	// Telegram rejects reply_parameters carrying message_id 0, and a
 	// conversion started from the Mini App has no command message to answer.
@@ -80,9 +84,10 @@ func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 		replyParameters = &models.ReplyParameters{MessageID: req.ReplyMessageId}
 	}
 
+	var sendErr error
 	switch req.Type {
 	case model.PDF:
-		if _, err := wh.ctx.Bot.SendDocument(ctx, &bot.SendDocumentParams{
+		_, sendErr = wh.ctx.Bot.SendDocument(ctx, &bot.SendDocumentParams{
 			ChatID: req.ChatId,
 			Document: &models.InputFileUpload{
 				Filename: req.FileName,
@@ -90,11 +95,9 @@ func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 			},
 			Caption:         req.Message,
 			ReplyParameters: replyParameters,
-		}); err != nil {
-			wh.ctx.Logger.Error().Stack().Err(err).Msg("")
-		}
+		})
 	case model.IMG:
-		if _, err := wh.ctx.Bot.SendPhoto(ctx, &bot.SendPhotoParams{
+		_, sendErr = wh.ctx.Bot.SendPhoto(ctx, &bot.SendPhotoParams{
 			ChatID: req.ChatId,
 			Photo: &models.InputFileUpload{
 				Filename: req.FileName,
@@ -102,8 +105,64 @@ func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 			},
 			Caption:         req.Message,
 			ReplyParameters: replyParameters,
-		}); err != nil {
-			wh.ctx.Logger.Error().Stack().Err(err).Msg("")
-		}
+		})
+	default:
+		sendErr = errUnsupportedWebhookType
 	}
+
+	if sendErr != nil {
+		wh.ctx.Logger.Error().Stack().Err(sendErr).Msg("send converted file")
+		wh.editDeliveryFailure(req)
+		return
+	}
+
+	// A delete Telegram refused before the upload may only have been
+	// transient; retrying once the file is on its way keeps a successful
+	// conversion from leaving the "please wait" message behind.
+	if !deleted && !wh.deletePlaceholder(ctx, req.ChatId, req.MessageId) {
+		wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("messageId", req.MessageId).
+			Msg("delete placeholder message failed twice")
+		wh.editPlaceholderText(req.ChatId, req.MessageId, "Converted file sent above.")
+	}
+}
+
+// editDeliveryFailure swaps the placeholder for the shared failure notice.
+func (wh *webhooker) editDeliveryFailure(req model.RequestInfo) {
+	_, label, ok := conversionFormat(req.Type)
+	if !ok {
+		wh.ctx.Logger.Error().Int("type", int(req.Type)).Msg("edit delivery failure for unknown type")
+		label = ""
+	}
+	wh.ctx.editConversionFailure(wh.ctx.context(), req.ChatId, req.MessageId, label)
+}
+
+// editPlaceholderText is the last resort when a delivered placeholder cannot
+// be deleted: a short note beats the stale "please wait" text.
+func (wh *webhooker) editPlaceholderText(chatID int64, messageID int, text string) {
+	editCtx, cancel := context.WithTimeout(context.WithoutCancel(wh.ctx.context()), conversionFailureNoticeTimeout)
+	defer cancel()
+
+	if _, err := wh.ctx.Bot.EditMessageText(editCtx, &bot.EditMessageTextParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+		Text:      text,
+	}); err != nil {
+		wh.ctx.Logger.Error().Stack().Err(err).Msg("edit delivered placeholder")
+	}
+}
+
+// deletePlaceholder removes the placeholder on a detached context so a
+// cancelled caller cannot swallow the cleanup.
+func (wh *webhooker) deletePlaceholder(ctx context.Context, chatID int64, messageID int) bool {
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionFailureNoticeTimeout)
+	defer cancel()
+
+	if _, err := wh.ctx.Bot.DeleteMessage(deleteCtx, &bot.DeleteMessageParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+	}); err != nil {
+		wh.ctx.Logger.Error().Stack().Err(err).Msg("delete placeholder message")
+		return false
+	}
+	return true
 }
