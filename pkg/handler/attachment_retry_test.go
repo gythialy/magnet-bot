@@ -53,6 +53,11 @@ func (f *fakeConverter) FetchPDF(_ context.Context, u string) ([]byte, error) {
 	return f.data, f.err
 }
 
+func (f *fakeConverter) FetchHTMLToPDF(_ context.Context, content string) ([]byte, error) {
+	f.calls = append(f.calls, content)
+	return f.data, f.err
+}
+
 type fakeSender struct {
 	errs  []error
 	calls []*bot.SendDocumentParams

@@ -61,12 +61,21 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 		return "", fmt.Errorf("parse notice url: %w", err)
 	}
 
+	// One fetch serves both the file name and the login-placeholder check:
+	// the page is already being read, so a second request would only double
+	// the load on the notice server.
+	doc, fetchErr := fetchNoticePage(ctx, parsedURL, c.Config.MessageServerUrl)
+	noticeTitle := ""
 	fileName := ""
-	if name, nameErr := extractFileName(ctx, parsedURL, c.Config.MessageServerUrl); nameErr == nil {
-		fileName = name + extension
+	if fetchErr != nil {
+		c.Logger.Error().Stack().Err(fetchErr).Msg("derive conversion file name")
 	} else {
-		c.Logger.Error().Stack().Err(nameErr).Msg("derive conversion file name")
+		noticeTitle = fileNameFromNoticeTitle(doc, parsedURL)
+		fileName = noticeTitle + extension
 	}
+	// A failed fetch proves nothing about the page, so it stays on the URL
+	// path rather than blocking the conversion.
+	loginGated := fetchErr == nil && isLoginGatedNoticeBody(noticeBodyText(doc))
 
 	placeholder, err := c.Bot.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID: chatID,
@@ -86,10 +95,25 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 		Type:           kind,
 	}
 
+	// Only a login-gated page takes the HTML path: Gotenberg converting the
+	// URL would render the placeholder, while a normal page keeps the exact
+	// page the URL conversion already produces.
+	htmlContent := ""
+	if loginGated {
+		docTitle := noticeTitle
+		if docTitle == "" {
+			docTitle = parsedURL.Path
+		}
+		htmlContent, _ = c.resolveNoticeHTML(ctx, parsedURL.String(), docTitle)
+		if htmlContent == "" {
+			c.Logger.Debug().Str("url", parsedURL.String()).Msg("no cached or api notice body; converting url")
+		}
+	}
+
 	submitCtx, cancel := context.WithTimeout(ctx, conversionSubmitTimeout)
 	defer cancel()
 
-	requestID, err := c.submitConversion(submitCtx, kind, request.Message)
+	requestID, err := c.submitConversion(submitCtx, kind, request.Message, htmlContent)
 	if err != nil {
 		c.Logger.Error().Stack().Err(err).Msg("submit conversion")
 		c.editConversionFailure(ctx, chatID, placeholder.ID, label)
@@ -100,14 +124,23 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 	return requestID, nil
 }
 
-// submitConversion asks Gotenberg to convert one URL into the requested type.
-// The switch mirrors the two conversion kinds exactly; an unknown kind is a
-// programming error rather than a conversion that silently never starts.
-func (c *BotContext) submitConversion(ctx context.Context, kind model.FileType, noticeURL string) (string, error) {
+// submitConversion asks Gotenberg to convert one notice into the requested
+// type. A non-empty htmlContent means the caller already resolved a full
+// document for a login-gated page, so the HTML form is used; the empty form
+// keeps the historical URL conversion. The switch mirrors the two conversion
+// kinds exactly; an unknown kind is a programming error rather than a
+// conversion that silently never starts.
+func (c *BotContext) submitConversion(ctx context.Context, kind model.FileType, noticeURL, htmlContent string) (string, error) {
 	switch kind {
 	case model.PDF:
+		if htmlContent != "" {
+			return c.Gotenberg.HtmlToPDF(ctx, htmlContent)
+		}
 		return c.Gotenberg.URLToPDF(ctx, noticeURL)
 	case model.IMG:
+		if htmlContent != "" {
+			return c.Gotenberg.HtmlToImage(ctx, htmlContent)
+		}
 		return c.Gotenberg.URLToImage(ctx, noticeURL)
 	default:
 		return "", fmt.Errorf("unsupported conversion type %d", kind)

@@ -383,25 +383,13 @@ func (c *CommandsHandler) sendErrorMessage(ctx context.Context, b *bot.Bot, upda
 	}
 }
 
-// extractFileName derives the output file name from the notice page title,
-// falling back to the last path segment. It is a free function because the
-// conversion service uses it as well, and the two callers must agree on the
-// produced name.
-//
-// It re-checks the allow-list rather than trusting the caller, and builds the
-// request from the checked parts: this is the only place that fetches a
-// user-supplied URL.
-func extractFileName(ctx context.Context, u *url.URL, allowedHost string) (string, error) {
-	urlFileName := path.Base(u.Path)
-	if urlFileName == "/" {
-		urlFileName = ""
-	} else {
-		urlFileName = strings.TrimSuffix(urlFileName, ".html")
-	}
-
+// fetchNoticePage fetches a notice page once and returns its parsed document.
+// It is the only place that fetches a user-supplied URL: it re-checks the
+// allow-list and builds the request from the checked parts.
+func fetchNoticePage(ctx context.Context, u *url.URL, allowedHost string) (*goquery.Document, error) {
 	parsed, err := utils.ValidateNoticeURL(u.String(), allowedHost)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// The scheme and host come from the checked values, so a user-supplied
@@ -413,30 +401,50 @@ func extractFileName(ctx context.Context, u *url.URL, allowedHost string) (strin
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := titleFetchClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return "", err
+	return goquery.NewDocumentFromReader(resp.Body)
+}
+
+// fileNameFromNoticeTitle derives the output file name from a fetched page,
+// falling back to the URL's last path segment.
+func fileNameFromNoticeTitle(doc *goquery.Document, u *url.URL) string {
+	urlFileName := path.Base(u.Path)
+	if urlFileName == "/" {
+		urlFileName = ""
+	} else {
+		urlFileName = strings.TrimSuffix(urlFileName, ".html")
 	}
 
 	title := strings.TrimSpace(doc.Find("h1.info-title").Text())
 	title = breakerRegx.ReplaceAllString(title, "")
 	title = spaceRegx.ReplaceAllString(title, "")
 	if title == "" {
-		return urlFileName, nil
+		return urlFileName
 	}
 
 	if matches := codeRegx.FindStringSubmatch(title); len(matches) > 1 {
-		return matches[1], nil
+		return matches[1]
 	}
-	return title, nil
+	return title
+}
+
+// extractFileName derives the output file name from the notice page title,
+// falling back to the last path segment. It is a free function because the
+// conversion service uses it as well, and the two callers must agree on the
+// produced name.
+func extractFileName(ctx context.Context, u *url.URL, allowedHost string) (string, error) {
+	doc, err := fetchNoticePage(ctx, u, allowedHost)
+	if err != nil {
+		return "", err
+	}
+	return fileNameFromNoticeTitle(doc, u), nil
 }
 
 func extractURL(update *models.Update, cmd string) (int, *url.URL, error) {
