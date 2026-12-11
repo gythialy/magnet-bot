@@ -853,7 +853,11 @@ docker build -t magnet-bot:local .
 
 - 构建阶段用 `golang:1.27`，运行阶段是 `distroless/static-debian12:nonroot`（无 shell，
   排障请用日志或 `docker cp` 取 `bot.log`）；
-- 镜像声明了 `VOLUME /etc/magnet`，所以 `CONFIG_PATH` 建议就用它。
+- 镜像声明了 `VOLUME /etc/magnet`，所以 `CONFIG_PATH` 建议就用它；
+- 镜像里的版本号来自 `--build-arg VERSION`（CI 用 `make version` 算出 `<tag>-<commit>`，
+  默认 `develop`）：构建上下文不含 `.git`，Makefile 在容器里推不出版本，只能由外部传入。
+  本地想看版本号跑 `make version`；`docker build --build-arg VERSION=$(make version) .` 可让
+  本地镜像也带上 commit。
 
 ---
 
