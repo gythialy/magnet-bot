@@ -417,6 +417,11 @@ func TestE2ESettingsGroupSeparators(t *testing.T) {
 
 	page := e2ePage(t, base, initData)
 
+	// The SDK reads the signed init data from the URL hash while booting;
+	// replacing the hash earlier would leave the app on its gate and the
+	// settings view would never mount.
+	e2eWaitTrue(t, page, `() => !document.getElementById('app-shell').hidden`)
+
 	// lastVisibleChild is shared by the probes below: hidden rows still take
 	// part in :last-child, so the rule owner is the last *visible* one.
 	const lastVisibleChild = `const last = (g) => { const kids = [...g.children].filter(k => !k.hidden); return kids[kids.length - 1]; };`
