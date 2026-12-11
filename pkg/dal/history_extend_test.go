@@ -672,3 +672,59 @@ func TestAlarmDao_SearchPaged(t *testing.T) {
 		}
 	})
 }
+
+// TestHistoryDao_ListTenderCodeBetween pins the half-open day window: a row
+// stored in +00:00 must still match a range computed in +08:00.
+func TestHistoryDao_ListTenderCodeBetween(t *testing.T) {
+	setupTestDB(t)
+
+	const userID = int64(1)
+	const otherUserID = int64(2)
+	loc := time.FixedZone("CST", 8*60*60)
+	start := time.Date(2025, 12, 10, 0, 0, 0, 0, loc)
+	end := start.AddDate(0, 0, 1)
+
+	rows := []*model.History{
+		// Just before the window.
+		{UserID: userID, URL: "https://example.com/before", Title: "before", UpdatedAt: start.Add(-time.Second), HasTenderCode: 1},
+		// Exactly on the left edge: included.
+		{UserID: userID, URL: "https://example.com/left-edge", Title: "left edge", UpdatedAt: start, HasTenderCode: 1},
+		// Stored in UTC: its text sorts before the +08:00 bound, only the
+		// instant is inside the window.
+		{UserID: userID, URL: "https://example.com/utc-early", Title: "utc early", UpdatedAt: start.Add(30 * time.Minute).UTC(), HasTenderCode: 1},
+		// Unstarred rows never enter the digest.
+		{UserID: userID, URL: "https://example.com/unstarred", Title: "unstarred", UpdatedAt: start.Add(time.Hour), HasTenderCode: 0},
+		// Stored in UTC but after the end: its text still sorts before the
+		// next day's +08:00 bound.
+		{UserID: userID, URL: "https://example.com/utc-late", Title: "utc late", UpdatedAt: end.Add(30 * time.Minute).UTC(), HasTenderCode: 1},
+		// Exactly on the right edge: excluded.
+		{UserID: userID, URL: "https://example.com/right-edge", Title: "right edge", UpdatedAt: end, HasTenderCode: 1},
+		// Another user's starred row is returned too.
+		{UserID: otherUserID, URL: "https://example.com/other-user", Title: "other user", UpdatedAt: start.Add(2 * time.Hour), HasTenderCode: 1},
+	}
+	if err := History.Insert(rows); err != nil {
+		t.Fatalf("insert history: %v", err)
+	}
+
+	got, err := History.ListTenderCodeBetween(start, end)
+	if err != nil {
+		t.Fatalf("ListTenderCodeBetween() error: %v", err)
+	}
+
+	if len(got) != 3 {
+		t.Fatalf("rows = %d, want 3", len(got))
+	}
+	// Rows are grouped by user; within a user only membership is asserted:
+	// the mixed-offset row is the point, not the text order of two instants.
+	if got[0].UserID != userID || got[1].UserID != userID || got[2].UserID != otherUserID {
+		t.Fatalf("user order = [%d %d %d], want [%d %d %d]",
+			got[0].UserID, got[1].UserID, got[2].UserID, userID, userID, otherUserID)
+	}
+	userOne := map[string]bool{got[0].URL: true, got[1].URL: true}
+	if !userOne["https://example.com/left-edge"] || !userOne["https://example.com/utc-early"] {
+		t.Errorf("user %d rows = %v, want the left-edge and utc-early rows", userID, userOne)
+	}
+	if got[2].URL != "https://example.com/other-user" {
+		t.Errorf("row[2] = %q, want the other user's row", got[2].URL)
+	}
+}

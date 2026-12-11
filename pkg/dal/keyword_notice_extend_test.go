@@ -1,6 +1,7 @@
 package dal
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func setupKeywordNoticeTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.KeywordNotice{}); err != nil {
+	if err := db.AutoMigrate(&model.KeywordNotice{}, &model.Keyword{}); err != nil {
 		t.Fatal(err)
 	}
 	SetDefault(db)
@@ -44,6 +45,50 @@ func TestMarkKeywordMatchDeduplicates(t *testing.T) {
 	fresh, err = MarkKeywordMatch(2, url)
 	if err != nil || !fresh {
 		t.Fatalf("other keyword MarkKeywordMatch() = %v, %v; want true, nil", fresh, err)
+	}
+}
+
+// TestKeywordMatchesByURL pins the read that recovers a project code: the join
+// stays scoped to one account and returns keywords in id order.
+func TestKeywordMatchesByURL(t *testing.T) {
+	db := setupKeywordNoticeTestDB(t)
+
+	const (
+		sharedURL = "https://example.com/notice/shared"
+		otherURL  = "https://example.com/notice/other"
+	)
+	first, second, foreign := int32(1), int32(2), int32(3)
+	now := time.Now().Truncate(time.Second)
+	if err := db.Create([]*model.Keyword{
+		{ID: &first, UserID: 1, Keyword: "2024-AB-C1", Type: int32(model.PROJECT), CreatedAt: now},
+		{ID: &second, UserID: 1, Keyword: "plain word", Type: int32(model.PROJECT), CreatedAt: now},
+		{ID: &foreign, UserID: 2, Keyword: "2025-CD-E2", Type: int32(model.PROJECT), CreatedAt: now},
+	}).Error; err != nil {
+		t.Fatalf("create keywords: %v", err)
+	}
+	if err := db.Create([]*model.KeywordNotice{
+		{KeywordID: first, URL: sharedURL, CreatedAt: now},
+		{KeywordID: second, URL: sharedURL, CreatedAt: now},
+		{KeywordID: foreign, URL: sharedURL, CreatedAt: now},
+		{KeywordID: first, URL: otherURL, CreatedAt: now},
+	}).Error; err != nil {
+		t.Fatalf("create keyword notices: %v", err)
+	}
+
+	got, err := KeywordMatchesByURL(1, []string{sharedURL, "https://example.com/notice/none"})
+	if err != nil {
+		t.Fatalf("KeywordMatchesByURL() error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("urls = %v, want only the shared one", got)
+	}
+	want := []string{"2024-AB-C1", "plain word"}
+	if strings.Join(got[sharedURL], ",") != strings.Join(want, ",") {
+		t.Errorf("keywords = %v, want %v", got[sharedURL], want)
+	}
+
+	if empty, err := KeywordMatchesByURL(1, nil); err != nil || len(empty) != 0 {
+		t.Errorf("KeywordMatchesByURL(nil) = %v, %v; want an empty map and nil", empty, err)
 	}
 }
 

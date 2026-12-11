@@ -376,9 +376,26 @@ func (ctx *BotContext) Start() error {
 		go ctx.Bot.Start(ctx.ctx)
 	}
 
-	scheduleInterval := config.ScheduleInterval()
+	ctx.scheduleJobs()
 
-	job, _ := ctx.scheduler.Every(scheduleInterval).Hours().Name("fetch_info").SingletonMode().Do(func() error {
+	ctx.scheduler.StartAsync()
+	// Attachments that failed to convert are retried here, independently of the
+	// crawl schedule: a Gotenberg restart would otherwise cost the whole window.
+	if ctx.retrier != nil {
+		go ctx.retrier.Start(ctx.ctx)
+	}
+	return nil
+}
+
+// scheduleJobs registers the periodic work: the crawl sweep and the nightly
+// starred-notice digest.
+func (ctx *BotContext) scheduleJobs() {
+	ctx.scheduleFetchInfo()
+	ctx.scheduleDailyStarSummary()
+}
+
+func (ctx *BotContext) scheduleFetchInfo() {
+	job, _ := ctx.scheduler.Every(config.ScheduleInterval()).Hours().Name("fetch_info").SingletonMode().Do(func() error {
 		ctx.processor.Process()
 		return nil
 	})
@@ -399,14 +416,17 @@ func (ctx *BotContext) Start() error {
 			ctx.Logger.Debug().Msgf("whenJobReturnsNoError: %s_scheduler", jobName)
 		}),
 	)
+}
 
-	ctx.scheduler.StartAsync()
-	// Attachments that failed to convert are retried here, independently of the
-	// crawl schedule: a Gotenberg restart would otherwise cost the whole window.
-	if ctx.retrier != nil {
-		go ctx.retrier.Start(ctx.ctx)
-	}
-	return nil
+// scheduleDailyStarSummary registers the 20:00 Asia/Shanghai digest. The job
+// reads the clock itself, so SendDailyStarSummary's late-run guard still sees
+// a delayed execution.
+func (ctx *BotContext) scheduleDailyStarSummary() {
+	_, _ = ctx.scheduler.Every(1).Day().At("20:00").Name("daily_star_summary").SingletonMode().
+		Do(func() error {
+			ctx.processor.SendDailyStarSummary(time.Now())
+			return nil
+		})
 }
 
 // Stop shuts the process down. The webhook registration is deliberately kept:

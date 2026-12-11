@@ -29,6 +29,36 @@ func PruneKeywordMatches(now time.Time) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
+// KeywordMatchesByURL returns one account's matched keywords per notice URL,
+// in keyword-id order: the starred row itself only keeps a boolean.
+func KeywordMatchesByURL(userID int64, urls []string) (map[string][]string, error) {
+	matches := make(map[string][]string, len(urls))
+	if len(urls) == 0 {
+		return matches, nil
+	}
+
+	type row struct {
+		URL     string
+		Keyword string
+	}
+
+	var rows []row
+	err := Q.db.Table("keyword_notices AS kn").
+		Select("kn.url AS url, k.keyword AS keyword").
+		Joins("JOIN keywords AS k ON k.id = kn.keyword_id").
+		Where("k.user_id = ? AND kn.url IN ?", userID, urls).
+		Order("kn.url, k.id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	for _, r := range rows {
+		matches[r.URL] = append(matches[r.URL], r.Keyword)
+	}
+	return matches, nil
+}
+
 // KeywordLastHits returns the newest match time per keyword for one account.
 //
 // The dedupe log is pruned after keywordNoticeRetention, so a keyword that is
