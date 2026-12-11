@@ -4,6 +4,14 @@ import "time"
 
 const TableNameSetting = "settings"
 
+// Column names of the settings table, for DAL queries that cannot use the
+// struct tags being compiled in. They must match the gorm tags below;
+// column_consistency_test.go checks every one against its tag.
+const (
+	ColumnSettingKey       = "key"
+	ColumnSettingUpdatedAt = "updated_at"
+)
+
 // Keys and values of the settings table.
 //
 // Only the access mode exists so far. The constants live next to the model so a

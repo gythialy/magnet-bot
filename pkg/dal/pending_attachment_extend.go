@@ -16,15 +16,15 @@ import (
 // queueing a second attachment for the same page.
 func EnqueueAttachment(a *model.PendingAttachment) error {
 	return Q.db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "user_id"}, {Name: "url"}},
+		Columns: []clause.Column{{Name: model.ColumnPendingAttachmentUserID}, {Name: model.ColumnPendingAttachmentURL}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"reply_to",
 			"title",
 			"tender_code",
-			"attempts",
-			"next_attempt_at",
-			"locked_until",
-			"last_error",
+			model.ColumnPendingAttachmentAttempts,
+			model.ColumnPendingAttachmentNextAttemptAt,
+			model.ColumnPendingAttachmentLockedUntil,
+			model.ColumnPendingAttachmentLastError,
 		}),
 	}).Create(a).Error
 }
@@ -34,8 +34,8 @@ func EnqueueAttachment(a *model.PendingAttachment) error {
 func DueAttachments(now time.Time, limit int) ([]model.PendingAttachment, error) {
 	rows := make([]model.PendingAttachment, 0, limit)
 	err := Q.db.
-		Where("next_attempt_at <= ? AND locked_until <= ?", now, now).
-		Order("next_attempt_at").
+		Where(model.ColumnPendingAttachmentNextAttemptAt+" <= ? AND "+model.ColumnPendingAttachmentLockedUntil+" <= ?", now, now).
+		Order(model.ColumnPendingAttachmentNextAttemptAt).
 		Limit(limit).
 		Find(&rows).Error
 	return rows, err
@@ -46,14 +46,14 @@ func DueAttachments(now time.Time, limit int) ([]model.PendingAttachment, error)
 // is what keeps a shared database free of duplicate attachments.
 func ClaimAttachment(userID int64, url string, now, leaseUntil time.Time) (bool, error) {
 	res := Q.db.Model(&model.PendingAttachment{}).
-		Where("user_id = ? AND url = ? AND locked_until <= ?", userID, url, now).
-		Update("locked_until", leaseUntil)
+		Where(model.ColumnPendingAttachmentUserID+" = ? AND "+model.ColumnPendingAttachmentURL+" = ? AND "+model.ColumnPendingAttachmentLockedUntil+" <= ?", userID, url, now).
+		Update(model.ColumnPendingAttachmentLockedUntil, leaseUntil)
 	return res.RowsAffected == 1, res.Error
 }
 
 // CompleteAttachment drops the row once the attachment has been delivered.
 func CompleteAttachment(userID int64, url string) error {
-	return Q.db.Where("user_id = ? AND url = ?", userID, url).
+	return Q.db.Where(model.ColumnPendingAttachmentUserID+" = ? AND "+model.ColumnPendingAttachmentURL+" = ?", userID, url).
 		Delete(&model.PendingAttachment{}).Error
 }
 
@@ -61,12 +61,12 @@ func CompleteAttachment(userID int64, url string) error {
 // row becomes due again at next.
 func RescheduleAttachment(userID int64, url string, next time.Time, attempts int, lastErr string) error {
 	res := Q.db.Model(&model.PendingAttachment{}).
-		Where("user_id = ? AND url = ?", userID, url).
+		Where(model.ColumnPendingAttachmentUserID+" = ? AND "+model.ColumnPendingAttachmentURL+" = ?", userID, url).
 		Updates(map[string]any{
-			"attempts":        attempts,
-			"next_attempt_at": next,
-			"locked_until":    time.Time{},
-			"last_error":      lastErr,
+			model.ColumnPendingAttachmentAttempts:      attempts,
+			model.ColumnPendingAttachmentNextAttemptAt: next,
+			model.ColumnPendingAttachmentLockedUntil:   time.Time{},
+			model.ColumnPendingAttachmentLastError:     lastErr,
 		})
 	return res.Error
 }

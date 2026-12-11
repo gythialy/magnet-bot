@@ -27,7 +27,7 @@ func GetNoticeContent(url string) (*model.NoticeContent, error) {
 	}
 
 	var row model.NoticeContent
-	err := Q.db.Where("url = ?", url).First(&row).Error
+	err := Q.db.Where(model.ColumnNoticeContentURL+" = ?", url).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNoticeContentMissing
 	}
@@ -46,8 +46,8 @@ func SaveNoticeContent(url, body string, fetchedAt time.Time) error {
 	}
 
 	return Q.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "url"}},
-		DoUpdates: clause.AssignmentColumns([]string{"html", "fetched_at"}),
+		Columns:   []clause.Column{{Name: model.ColumnNoticeContentURL}},
+		DoUpdates: clause.AssignmentColumns([]string{model.ColumnNoticeContentHTML, model.ColumnNoticeContentFetchedAt}),
 	}).Create(&model.NoticeContent{URL: url, HTML: body, FetchedAt: fetchedAt}).Error
 }
 
@@ -64,7 +64,7 @@ func SaveNoticeContentIfAbsent(url, body string, fetchedAt time.Time) (bool, err
 		URL:       url,
 		HTML:      body,
 		FetchedAt: fetchedAt,
-	}, "url")
+	}, model.ColumnNoticeContentURL)
 }
 
 // PruneNoticeContents drops cached bodies that can no longer be read: those past
@@ -79,8 +79,8 @@ func PruneNoticeContents(now time.Time) (int64, error) {
 		return 0, nil
 	}
 
-	res := Q.db.Where("fetched_at < ?", now.Add(-noticeContentRetention)).
-		Or("url NOT IN (SELECT url FROM histories)").
+	res := Q.db.Where(model.ColumnNoticeContentFetchedAt+" < ?", now.Add(-noticeContentRetention)).
+		Or(model.ColumnNoticeContentURL + " NOT IN (SELECT " + model.ColumnHistoryURL + " FROM " + model.TableNameHistory + ")").
 		Delete(&model.NoticeContent{})
 	return res.RowsAffected, res.Error
 }

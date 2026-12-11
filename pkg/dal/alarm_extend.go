@@ -70,7 +70,7 @@ func (a *alarm) Clean() error {
 func (a *alarm) GetByUserAndCode(userId int64, creditCode string) (*model.Alarm, error) {
 	var row model.Alarm
 	err := Q.db.Model(&model.Alarm{}).
-		Where("user_id = ? AND credit_code = ?", userId, creditCode).
+		Where(model.ColumnAlarmUserID+" = ? AND "+model.ColumnAlarmCreditCode+" = ?", userId, creditCode).
 		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -94,7 +94,7 @@ func (a *alarm) IsExist(userId int64, creditCode string) (bool, error) {
 func (a *alarm) GetById(userId int64, businessId string) (*model.Alarm, error) {
 	var row model.Alarm
 	err := Q.db.Model(&model.Alarm{}).
-		Where("business_id = ? AND user_id = ?", businessId, userId).
+		Where("business_id = ? AND "+model.ColumnAlarmUserID+" = ?", businessId, userId).
 		First(&row).Error
 	if err != nil {
 		return nil, err
@@ -105,11 +105,11 @@ func (a *alarm) GetById(userId int64, businessId string) (*model.Alarm, error) {
 func (a *alarm) SearchByName(userId int64, term string, page, pageSize int) ([]*model.Alarm, int64) {
 	offset := (page - 1) * pageSize
 
-	query := Q.db.Model(&model.Alarm{}).Where("user_id = ?", userId)
+	query := Q.db.Model(&model.Alarm{}).Where(model.ColumnAlarmUserID+" = ?", userId)
 	if term != "" {
-		query = query.Where("credit_name LIKE ?", "%"+term+"%")
+		query = query.Where(model.ColumnAlarmCreditName+" LIKE ?", "%"+term+"%")
 	}
-	result, total, err := findByPage[model.Alarm](query.Order("start_date DESC"), offset, pageSize)
+	result, total, err := findByPage[model.Alarm](query.Order(model.ColumnAlarmStartDate+" DESC"), offset, pageSize)
 	if err != nil {
 		return nil, 0
 	}
@@ -125,12 +125,12 @@ func (a *alarm) SearchByName(userId int64, term string, page, pageSize int) ([]*
 // page number, and it returns the error instead of swallowing it so the
 // endpoint can distinguish "empty" from "broken".
 func (a *alarm) SearchPaged(userId int64, term string, offset, limit int) ([]*model.Alarm, int64, error) {
-	query := Q.db.Model(&model.Alarm{}).Where("user_id = ?", userId)
+	query := Q.db.Model(&model.Alarm{}).Where(model.ColumnAlarmUserID+" = ?", userId)
 	if term != "" {
-		query = query.Where("credit_name LIKE ?", "%"+term+"%")
+		query = query.Where(model.ColumnAlarmCreditName+" LIKE ?", "%"+term+"%")
 	}
 
-	result, total, err := findByPage[model.Alarm](query.Order("start_date DESC"), offset, limit)
+	result, total, err := findByPage[model.Alarm](query.Order(model.ColumnAlarmStartDate+" DESC"), offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -139,7 +139,7 @@ func (a *alarm) SearchPaged(userId int64, term string, offset, limit int) ([]*mo
 
 func (a *alarm) Insert(data []*model.Alarm) error {
 	return Q.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "user_id"}, {Name: "credit_code"}},
+		Columns:   []clause.Column{{Name: model.ColumnAlarmUserID}, {Name: model.ColumnAlarmCreditCode}},
 		UpdateAll: true,
 	}).CreateInBatches(data, batchSize).Error
 }
@@ -149,13 +149,13 @@ func (a *alarm) Insert(data []*model.Alarm) error {
 // this call created it, so concurrent callers can never both push the same
 // alarm. See dal.InsertIfAbsent.
 func (a *alarm) InsertIfAbsent(alarm *model.Alarm) (bool, error) {
-	return InsertIfAbsent(Q.db, alarm, "user_id", "credit_code")
+	return InsertIfAbsent(Q.db, alarm, model.ColumnAlarmUserID, model.ColumnAlarmCreditCode)
 }
 
 // Remove deletes an alarm record. It is used to roll back a claim when the
 // message failed to send, so the next run can retry it.
 func (a *alarm) Remove(userId int64, creditCode string) error {
-	res := Q.db.Where("user_id = ? AND credit_code = ?", userId, creditCode).
+	res := Q.db.Where(model.ColumnAlarmUserID+" = ? AND "+model.ColumnAlarmCreditCode+" = ?", userId, creditCode).
 		Delete(&model.Alarm{})
 	return res.Error
 }
@@ -176,8 +176,8 @@ func (a *alarm) CountAll() (int64, error) {
 func AlarmStartsSince(userID int64, since time.Time) (int64, error) {
 	var starts []time.Time
 	if err := Q.db.Model(&model.Alarm{}).
-		Where("user_id = ?", userID).
-		Pluck("start_date", &starts).Error; err != nil {
+		Where(model.ColumnAlarmUserID+" = ?", userID).
+		Pluck(model.ColumnAlarmStartDate, &starts).Error; err != nil {
 		return 0, err
 	}
 

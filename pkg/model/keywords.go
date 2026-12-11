@@ -8,6 +8,19 @@ import (
 
 const TableNameKeyword = "keywords"
 
+// Column names of the keywords table, for DAL queries that cannot use the
+// struct tags being compiled in. They must match the gorm tags below;
+// column_consistency_test.go checks every one against its tag.
+const (
+	ColumnKeywordUserID     = "user_id"
+	ColumnKeywordType       = "type"
+	ColumnKeywordArchivedAt = "archived_at"
+	ColumnKeywordDeletedAt  = "deleted_at"
+	ColumnKeywordCounter    = "counter"
+	ColumnKeywordKeyword    = "keyword"
+	ColumnKeywordID         = "id"
+)
+
 // Keyword mapped from table <keywords>
 type Keyword struct {
 	ID        *int32         `gorm:"column:id;type:INTEGER" json:"id"`

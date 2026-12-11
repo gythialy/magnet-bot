@@ -19,7 +19,7 @@ import (
 // guess.
 func GetSetting(key string) (string, bool, error) {
 	var setting model.Setting
-	err := Q.db.Where("key = ?", key).Take(&setting).Error
+	err := Q.db.Where(model.ColumnSettingKey+" = ?", key).Take(&setting).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return "", false, nil
@@ -50,8 +50,8 @@ func SetSetting(key, value string) error {
 	// Upsert through the (key) primary key. Create+OnConflict works on both
 	// SQLite and MySQL, unlike a dialect-specific "INSERT OR REPLACE".
 	err := Q.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "key"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		Columns:   []clause.Column{{Name: model.ColumnSettingKey}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", model.ColumnSettingUpdatedAt}),
 	}).Create(setting).Error
 	if err != nil {
 		return err

@@ -6,6 +6,16 @@ import (
 
 const TableNameAlarm = "alarms"
 
+// Column names of the alarms table, for DAL queries that cannot use the struct
+// tags being compiled in. They must match the gorm tags below;
+// column_consistency_test.go checks every one against its tag.
+const (
+	ColumnAlarmUserID     = "user_id"
+	ColumnAlarmCreditCode = "credit_code"
+	ColumnAlarmCreditName = "credit_name"
+	ColumnAlarmStartDate  = "start_date"
+)
+
 // Alarm mapped from table <alarms>
 type Alarm struct {
 	UserID           int64      `gorm:"column:user_id;primaryKey;autoIncrement:false" json:"userId"`

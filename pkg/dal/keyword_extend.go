@@ -16,6 +16,10 @@ import (
 // every query below.
 type keyword struct{}
 
+// keywordActivePredicate is the "row is usable" filter shared by the list and
+// count queries: an archived keyword keeps its row but must not match.
+const keywordActivePredicate = model.ColumnKeywordArchivedAt + " IS NULL"
+
 // Insert adds the keywords that do not exist yet and returns the ones it
 // actually stored as a comma-separated list.
 //
@@ -71,7 +75,7 @@ func (k *keyword) InsertMany(userId int64, t model.KeywordType, keywords []strin
 	// trip per keyword was the expensive part.
 	var existing []*model.Keyword
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND type = ? AND keyword IN ?", userId, int32(t), candidates).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordType+" = ? AND "+model.ColumnKeywordKeyword+" IN ?", userId, int32(t), candidates).
 		Find(&existing).Error; err != nil {
 		return nil, nil, err
 	}
@@ -105,8 +109,8 @@ func (k *keyword) InsertMany(userId int64, t model.KeywordType, keywords []strin
 	}
 	if len(restoreIDs) > 0 {
 		if err := Q.db.Model(&model.Keyword{}).
-			Where("id IN ?", restoreIDs).
-			UpdateColumn("archived_at", nil).Error; err != nil {
+			Where(model.ColumnKeywordID+" IN ?", restoreIDs).
+			UpdateColumn(model.ColumnKeywordArchivedAt, nil).Error; err != nil {
 			return nil, nil, err
 		}
 	}
@@ -128,7 +132,7 @@ func (k *keyword) InsertMany(userId int64, t model.KeywordType, keywords []strin
 // misleading 204.
 func (k *keyword) DeleteOwned(userId int64, id int32) (bool, error) {
 	res := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
 		Delete(&model.Keyword{})
 	if res.Error != nil {
 		return false, res.Error
@@ -146,8 +150,8 @@ func (k *keyword) DeleteOwned(userId int64, id int32) (bool, error) {
 // be assumed reusable after a statement ran.
 func (k *keyword) UpdateOwned(userId int64, id int32, keyword string) (bool, error) {
 	res := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
-		Update("keyword", keyword)
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
+		Update(model.ColumnKeywordKeyword, keyword)
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -157,7 +161,7 @@ func (k *keyword) UpdateOwned(userId int64, id int32, keyword string) (bool, err
 
 	var count int64
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
@@ -184,7 +188,7 @@ func (k *keyword) DeleteByIds(userId int64, ids string) (string, error) {
 
 	var records []*model.Keyword
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id IN ?", userId, dbIds).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" IN ?", userId, dbIds).
 		Find(&records).Error; err != nil {
 		return "", err
 	}
@@ -213,9 +217,9 @@ func (k *keyword) GetByUserIdAndType(userId int64, t model.KeywordType) []*model
 // GetByUserIdAndTypeIncludingArchived returns the user's keywords of one type,
 // archived ones included when includeArchived is set.
 func (k *keyword) GetByUserIdAndTypeIncludingArchived(userId int64, t model.KeywordType, includeArchived bool) []*model.Keyword {
-	query := Q.db.Model(&model.Keyword{}).Where("user_id = ? AND type = ?", userId, int32(t))
+	query := Q.db.Model(&model.Keyword{}).Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordType+" = ?", userId, int32(t))
 	if !includeArchived {
-		query = query.Where("archived_at IS NULL")
+		query = query.Where(keywordActivePredicate)
 	}
 	var result []*model.Keyword
 	if err := query.Find(&result).Error; err != nil {
@@ -243,7 +247,7 @@ func (k *keyword) GetKeywords(userId int64, t model.KeywordType) []string {
 func (k *keyword) GetOwned(userId int64, id int32) (*model.Keyword, bool) {
 	var row model.Keyword
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
 		First(&row).Error; err != nil {
 		return nil, false
 	}
@@ -272,8 +276,8 @@ func (k *keyword) SetArchivedOwned(userId int64, id int32, archived bool) (bool,
 		value = time.Now()
 	}
 	res := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
-		UpdateColumn("archived_at", value)
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
+		UpdateColumn(model.ColumnKeywordArchivedAt, value)
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -283,7 +287,7 @@ func (k *keyword) SetArchivedOwned(userId int64, id int32, archived bool) (bool,
 
 	var count int64
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND id = ?", userId, id).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, id).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
@@ -292,7 +296,7 @@ func (k *keyword) SetArchivedOwned(userId int64, id int32, archived bool) (bool,
 
 func (k *keyword) Ids() []int64 {
 	var result []*model.Keyword
-	if err := Q.db.Model(&model.Keyword{}).Distinct("user_id").Find(&result).Error; err != nil {
+	if err := Q.db.Model(&model.Keyword{}).Distinct(model.ColumnKeywordUserID).Find(&result).Error; err != nil {
 		return nil
 	}
 	ids := make([]int64, 0, len(result))
@@ -309,8 +313,8 @@ func (k *keyword) Ids() []int64 {
 // GORM's UpdateColumn runs the raw string as the new value.
 func (k *keyword) UpdateCounter(id, counter int32) error {
 	res := Q.db.Model(&model.Keyword{}).
-		Where("id = ?", id).
-		UpdateColumn("counter", gorm.Expr("counter + ?", counter))
+		Where(model.ColumnKeywordID+" = ?", id).
+		UpdateColumn(model.ColumnKeywordCounter, gorm.Expr(model.ColumnKeywordCounter+" + ?", counter))
 	return res.Error
 }
 
@@ -318,7 +322,7 @@ func (k *keyword) UpdateCounter(id, counter int32) error {
 func (k *keyword) CountByUserId(userId int64, t model.KeywordType) int64 {
 	var c int64
 	if err := Q.db.Model(&model.Keyword{}).
-		Where("user_id = ? AND type = ? AND archived_at IS NULL", userId, int32(t)).
+		Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordType+" = ? AND "+keywordActivePredicate, userId, int32(t)).
 		Count(&c).Error; err != nil {
 		return 0
 	}
@@ -357,10 +361,10 @@ func (k *keyword) CountByUserIDs(userIDs []int64) map[int64]KeywordCounts {
 	}, 0, len(userIDs))
 	err := Q.db.
 		Model(&model.Keyword{}).
-		Select("user_id, type, COUNT(*) AS total").
-		Where("user_id IN ?", userIDs).
-		Where("archived_at IS NULL").
-		Group("user_id, type").
+		Select(model.ColumnKeywordUserID+", "+model.ColumnKeywordType+", COUNT(*) AS total").
+		Where(model.ColumnKeywordUserID+" IN ?", userIDs).
+		Where(keywordActivePredicate).
+		Group(model.ColumnKeywordUserID + ", " + model.ColumnKeywordType).
 		Scan(&rows).Error
 	if err != nil {
 		return counts
@@ -399,8 +403,8 @@ func (k *keyword) EditById(userId int64, content []string) error {
 			continue
 		}
 		res := Q.db.Model(&model.Keyword{}).
-			Where("user_id = ? AND id = ?", userId, int32(id)).
-			Update("keyword", keyword)
+			Where(model.ColumnKeywordUserID+" = ? AND "+model.ColumnKeywordID+" = ?", userId, int32(id)).
+			Update(model.ColumnKeywordKeyword, keyword)
 		if res.Error != nil {
 			errs = append(errs, fmt.Errorf("update keyword %d: %w", id, res.Error))
 			continue
