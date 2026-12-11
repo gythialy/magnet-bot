@@ -148,6 +148,33 @@ func (h *history) SearchPaged(userId int64, since *time.Time, term string, offse
 	return result, total, nil
 }
 
+// timeBoundLayout keeps the offset: stored rows may be +00:00 while the range
+// is +08:00, and the offset is what makes the comparison an instant one.
+const timeBoundLayout = "2006-01-02 15:04:05.999999999-07:00"
+
+// ListTenderCodeBetween returns every starred history row in [start, end),
+// ordered by user and then time so callers can group without re-sorting.
+func (h *history) ListTenderCodeBetween(start, end time.Time) ([]*model.History, error) {
+	db := h.UnderlyingDB()
+
+	// SQLite keeps datetimes as offset text, so a text compare would rank by
+	// spelling; julianday puts both sides on one timeline. MySQL is native.
+	condition := "julianday(updated_at) >= julianday(?) AND julianday(updated_at) < julianday(?)"
+	if db.Name() == "mysql" {
+		condition = "updated_at >= ? AND updated_at < ?"
+	}
+
+	var rows []*model.History
+	err := db.Where("has_tender_code <> 0").
+		Where(condition, start.Format(timeBoundLayout), end.Format(timeBoundLayout)).
+		Order("user_id, updated_at").
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func (h *history) GetTodayByUserId(userId int64, page, pageSize int) ([]*model.History, int64) {
 	now := time.Now()
 	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())

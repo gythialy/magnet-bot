@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,13 +40,16 @@ type telegramCall struct {
 	form   url.Values
 }
 
-// fakeTelegram is a local Bot API. It records every call and always answers
-// with a message, so SendMessage/EditMessageText can run without a real token.
+// fakeTelegram is a local Bot API. It records every call and answers with a
+// message, so SendMessage/EditMessageText can run without a real token.
 type fakeTelegram struct {
 	server *httptest.Server
 
 	mu    sync.Mutex
 	calls []telegramCall
+	// failSendFor makes sendMessage fail for the listed chat ids. The nil zero
+	// value keeps every existing test on the success path.
+	failSendFor map[int64]bool
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -63,17 +67,38 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	chatID := int64(0)
+	if values := r.MultipartForm.Value["chat_id"]; len(values) > 0 {
+		chatID, _ = strconv.ParseInt(values[0], 10, 64)
+	}
+
 	f.mu.Lock()
 	f.calls = append(f.calls, telegramCall{
 		method: path.Base(r.URL.Path),
 		form:   r.MultipartForm.Value,
 	})
+	fail := f.failSendFor[chatID]
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
+	if fail {
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"synthetic send failure"}`)
+		return
+	}
 	_, _ = fmt.Fprintf(w,
 		`{"ok":true,"result":{"message_id":%d,"date":1700000000,"chat":{"id":%d,"type":"private"}}}`,
 		testConversionMessageID, testConversionChatID)
+}
+
+// failFor makes the fake reject sendMessage for one chat id.
+func (f *fakeTelegram) failFor(chatID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failSendFor == nil {
+		f.failSendFor = make(map[int64]bool)
+	}
+	f.failSendFor[chatID] = true
 }
 
 // ofMethod returns the recorded calls for one Bot API method.
