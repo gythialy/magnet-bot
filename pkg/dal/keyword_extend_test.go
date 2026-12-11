@@ -64,6 +64,12 @@ func TestKeywordDeleteByIdsIsUserScoped(t *testing.T) {
 	if len(Keyword.GetByUserIdAndType(owner, model.PROJECT)) != 0 {
 		t.Fatal("keyword was not deleted")
 	}
+
+	// Re-deleting the same id is a no-op: the already-soft-deleted row is
+	// scoped out of the Find, so it is neither re-reported nor counted.
+	if got, err := Keyword.DeleteByIds(owner, id); err != nil || got != "" {
+		t.Fatalf("second DeleteByIds(owner) = (%q, %v), want (\"\", nil)", got, err)
+	}
 }
 
 func TestKeywordEditByIdIsUserScoped(t *testing.T) {
@@ -169,7 +175,7 @@ func TestKeywordInsertManyReportsAddedAndSkipped(t *testing.T) {
 func TestKeywordWritesReportErrors(t *testing.T) {
 	setupKeywordTestDB(t)
 
-	sqlDB, err := Keyword.UnderlyingDB().DB()
+	sqlDB, err := DB().DB()
 	if err != nil {
 		t.Fatalf("access underlying database: %v", err)
 	}

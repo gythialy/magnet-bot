@@ -46,12 +46,9 @@ func setupAPITestDB(t *testing.T) {
 	previous := *dal.Q
 	dal.SetDefault(db)
 	t.Cleanup(func() {
-		// *Query is a plain struct of DAO handles, so a value copy is enough to
-		// undo SetDefault without keeping any database connection open.
+		// Query is a plain struct holding the bound database, so a value copy
+		// is enough to undo SetDefault without keeping any connection open.
 		*dal.Q = previous
-		dal.Alarm = &dal.Q.Alarm
-		dal.History = &dal.Q.History
-		dal.Keyword = &dal.Q.Keyword
 		if sqlDB, dbErr := db.DB(); dbErr == nil {
 			_ = sqlDB.Close()
 		}

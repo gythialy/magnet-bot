@@ -15,9 +15,8 @@ import (
 )
 
 // User is the hand-written DAO for the access-control tables. It is a package
-// singleton rather than a field of Query because the Query type is generated and
-// must not be edited; every method reads the current Q.db, so SetDefault binds
-// it exactly like the generated DAOs.
+// singleton like Alarm, History and Keyword: every method reads the current
+// Q.db, so SetDefault binds all of them the same way.
 var User = &user{}
 
 // Sentinel errors of the access-control guards. They are exported so the

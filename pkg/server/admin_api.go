@@ -612,9 +612,9 @@ func (a *adminAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
 	counts := adminCounts{
 		Users:     users,
 		Admins:    dal.User.CountActiveAdmins(),
-		Keywords:  statusCount("keywords", dal.Keyword.Count),
-		Histories: statusCount("histories", dal.History.Count),
-		Alarms:    statusCount("alarms", dal.Alarm.Count),
+		Keywords:  statusCount("keywords", dal.Keyword.CountAll),
+		Histories: statusCount("histories", dal.History.CountAll),
+		Alarms:    statusCount("alarms", dal.Alarm.CountAll),
 	}
 
 	response := adminStatusResponse{
@@ -673,10 +673,7 @@ func currentAccessMode() (string, error) {
 // used to keep a database that predates this feature usable: such a database has
 // no settings table, so the DAL cannot answer a policy question about it yet.
 func accessDB() *gorm.DB {
-	if dal.History == nil {
-		return nil
-	}
-	return dal.History.UnderlyingDB()
+	return dal.DB()
 }
 
 // createAdminUser inserts one manually managed account (from_env=false).

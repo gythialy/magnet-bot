@@ -40,9 +40,6 @@ func setupAccessTestDB(t *testing.T) {
 	User.Invalidate()
 	t.Cleanup(func() {
 		*Q = previous
-		Alarm = &Q.Alarm
-		History = &Q.History
-		Keyword = &Q.Keyword
 		User.Invalidate()
 		if sqlDB, dbErr := db.DB(); dbErr == nil {
 			_ = sqlDB.Close()

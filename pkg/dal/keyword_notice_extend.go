@@ -43,10 +43,12 @@ func KeywordMatchesByURL(userID int64, urls []string) (map[string][]string, erro
 	}
 
 	var rows []row
+	// The JOIN carries the soft-delete predicate explicitly: Table() has no
+	// model to attach it to, and a deleted keyword must not resurface here.
 	err := Q.db.Table("keyword_notices AS kn").
 		Select("kn.url AS url, k.keyword AS keyword").
 		Joins("JOIN keywords AS k ON k.id = kn.keyword_id").
-		Where("k.user_id = ? AND kn.url IN ?", userID, urls).
+		Where("k.user_id = ? AND k.deleted_at IS NULL AND kn.url IN ?", userID, urls).
 		Order("kn.url, k.id").
 		Scan(&rows).Error
 	if err != nil {
@@ -72,10 +74,12 @@ func KeywordLastHits(userID int64) (map[int32]time.Time, error) {
 	}
 
 	var rows []hit
+	// Same soft-delete predicate as KeywordMatchesByURL: the dedupe log of a
+	// deleted keyword must not answer for it.
 	err := Q.db.Table("keyword_notices AS kn").
 		Select("kn.keyword_id AS keyword_id, kn.created_at AS created_at").
 		Joins("JOIN keywords AS k ON k.id = kn.keyword_id").
-		Where("k.user_id = ?", userID).
+		Where("k.user_id = ? AND k.deleted_at IS NULL", userID).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
