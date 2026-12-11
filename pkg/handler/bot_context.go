@@ -52,19 +52,23 @@ func (dl *dbLogger) Trace(_ context.Context, begin time.Time, fc func() (string,
 }
 
 type BotContext struct {
-	Bot        *bot.Bot
-	Store      *Store[model.RequestInfo]
-	Logger     *utils.Logger
-	Config     *config.ServiceConfig
-	Gotenberg  *GotenbergClient
-	ctx        context.Context
-	cancel     context.CancelFunc
-	scheduler  *gocron.Scheduler
-	processor  *InfoProcessor
-	retrier    *AttachmentRetrier
-	cmdHandler *CommandsHandler
-	httpServer *server.Server
-	access     accessGuard
+	Bot       *bot.Bot
+	Store     *Store[model.RequestInfo]
+	Logger    *utils.Logger
+	Config    *config.ServiceConfig
+	Gotenberg *GotenbergClient
+	// noticeContentFetch looks up one notice body through the list API. It is
+	// nil in production (the crawler method is used) and set by tests that
+	// cannot serve the API and the page from one fake server.
+	noticeContentFetch func(ctx context.Context, noticeURL string) (rawContent string, found bool, err error)
+	ctx                context.Context
+	cancel             context.CancelFunc
+	scheduler          *gocron.Scheduler
+	processor          *InfoProcessor
+	retrier            *AttachmentRetrier
+	cmdHandler         *CommandsHandler
+	httpServer         *server.Server
+	access             accessGuard
 }
 
 // context returns the process-wide context so background work honours

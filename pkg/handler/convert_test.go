@@ -121,8 +121,13 @@ type fakeGotenberg struct {
 
 	mu     sync.Mutex
 	urls   []string
+	files  []string
 	status int
 	hooks  []string
+
+	// body is what the server answers for the synchronous forms; the webhook
+	// forms only need the 204, so it defaults to a synthetic PDF marker.
+	body []byte
 }
 
 func newFakeGotenberg(t *testing.T) *fakeGotenberg {
@@ -140,13 +145,42 @@ func (f *fakeGotenberg) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The HTML form carries its document under the "files" field with the
+	// file name index.html, so read it back by file name instead of field.
+	index := ""
+	if err := r.ParseMultipartForm(1 << 20); err == nil && r.MultipartForm != nil {
+		for _, fh := range r.MultipartForm.File["files"] {
+			if fh.Filename != "index.html" {
+				continue
+			}
+			if opened, openErr := fh.Open(); openErr == nil {
+				if data, readErr := io.ReadAll(opened); readErr == nil {
+					index = string(data)
+				}
+				_ = opened.Close()
+			}
+			break
+		}
+	}
+
 	f.mu.Lock()
 	f.urls = append(f.urls, r.FormValue("url"))
+	f.files = append(f.files, index)
 	// The webhook target is a request header, not a form field.
 	f.hooks = append(f.hooks, r.Header.Get("Gotenberg-Webhook-Url"))
 	status := f.status
+	body := f.body
 	f.mu.Unlock()
 
+	if status == http.StatusOK {
+		w.Header().Set("Content-Type", "application/pdf")
+		if len(body) > 0 {
+			_, _ = w.Write(body)
+		} else {
+			_, _ = io.WriteString(w, "%PDF-1.7 synthetic notice")
+		}
+		return
+	}
 	w.WriteHeader(status)
 }
 
@@ -161,6 +195,14 @@ func (f *fakeGotenberg) submittedURLs() []string {
 	defer f.mu.Unlock()
 
 	return append([]string(nil), f.urls...)
+}
+
+// submittedFiles returns the index.html bodies of the HTML-form jobs, in order.
+func (f *fakeGotenberg) submittedFiles() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]string(nil), f.files...)
 }
 
 // webhookURLs returns the callback URL of every submitted job. Its last path

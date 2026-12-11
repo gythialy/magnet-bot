@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -495,6 +496,16 @@ func (r *InfoProcessor) recordKeywordMatches(projects []*Project) {
 	}
 }
 
+// fetchAttachmentPDF converts one complex-table notice. A normal page keeps
+// the URL conversion; only a login placeholder is replaced by the API body
+// already in hand, or by the cached one.
+func (r *InfoProcessor) fetchAttachmentPDF(ctx context.Context, project *Project) ([]byte, error) {
+	if body := r.ctx.loginGatedNoticeBody(project.Pageurl, project.Content, project.RawContent); body != "" {
+		return r.ctx.Gotenberg.FetchHTMLToPDF(ctx, wrapNoticeHTML(body, project.Title))
+	}
+	return r.ctx.Gotenberg.FetchPDF(ctx, project.Pageurl)
+}
+
 // sendProjectAttachment delivers a complex-table notice as a single message:
 // the original page as a PDF plus the rendered body as its caption.
 //
@@ -504,7 +515,7 @@ func (r *InfoProcessor) sendProjectAttachment(st *projectPushState, project *Pro
 	logger := r.ctx.Logger
 	ctx := r.ctx.context()
 
-	data, err := r.ctx.Gotenberg.FetchPDF(ctx, project.Pageurl)
+	data, err := r.fetchAttachmentPDF(ctx, project)
 	if err == nil {
 		_, err = r.ctx.Bot.SendDocument(ctx, &bot.SendDocumentParams{
 			ChatID: st.userId,

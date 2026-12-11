@@ -124,6 +124,28 @@ func (g *GotenbergClient) URLToPDF(ctx context.Context, u string) (string, error
 	return requestID, nil
 }
 
+// HtmlToPDF asks Gotenberg to convert inline HTML and deliver the PDF to the
+// webhook. It mirrors URLToPDF so a login-gated notice can be converted from
+// the API body instead of its placeholder page.
+func (g *GotenbergClient) HtmlToPDF(ctx context.Context, content string) (string, error) {
+	index, err := document.FromString(fname, content)
+	if err != nil {
+		return "", err
+	}
+
+	requestID, hookURL := g.newWebhook()
+	req := gotenberg.NewHTMLRequest(index)
+	req.SetWebhookMethod(http.MethodPost)
+	req.UseWebhook(hookURL, hookURL)
+
+	ctx, failure := withTransportRecorder(ctx)
+	resp, err := g.client.Send(ctx, req)
+	if err := checkGotenbergResponse("HtmlToPDF", resp, describeTransportError(failure, err)); err != nil {
+		return "", err
+	}
+	return requestID, nil
+}
+
 // HtmlToImage asks Gotenberg to screenshot inline HTML and deliver it to the
 // webhook.
 func (g *GotenbergClient) HtmlToImage(ctx context.Context, content string) (string, error) {
@@ -174,6 +196,12 @@ func (g *GotenbergClient) FetchPDF(ctx context.Context, u string) ([]byte, error
 		return nil, fmt.Errorf("convert %s failed after %s: %w",
 			u, time.Since(started).Round(time.Millisecond), describeTransportError(failure, err))
 	}
+	return fetchPDFBytes(resp, started)
+}
+
+// fetchPDFBytes is the shared tail of the synchronous conversions: the status
+// check and the size cap are identical for URL and HTML input.
+func fetchPDFBytes(resp *http.Response, started time.Time) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
@@ -190,6 +218,26 @@ func (g *GotenbergClient) FetchPDF(ctx context.Context, u string) ([]byte, error
 		return nil, fmt.Errorf("converted PDF is larger than %d bytes", maxAttachmentBytes)
 	}
 	return data, nil
+}
+
+// FetchHTMLToPDF converts inline HTML to PDF and returns the file itself. It
+// mirrors FetchPDF so the push pipeline can attach a login-gated notice's API
+// body instead of its placeholder page.
+func (g *GotenbergClient) FetchHTMLToPDF(ctx context.Context, content string) ([]byte, error) {
+	index, err := document.FromString(fname, content)
+	if err != nil {
+		return nil, err
+	}
+
+	started := time.Now()
+	ctx, failure := withTransportRecorder(ctx)
+
+	resp, err := g.client.Send(ctx, gotenberg.NewHTMLRequest(index))
+	if err != nil {
+		return nil, fmt.Errorf("convert html failed after %s: %w",
+			time.Since(started).Round(time.Millisecond), describeTransportError(failure, err))
+	}
+	return fetchPDFBytes(resp, started)
 }
 
 // checkGotenbergResponse closes the response body and turns any status other

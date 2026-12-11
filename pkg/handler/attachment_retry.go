@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ var attachmentBackoff = []time.Duration{
 // real Gotenberg instance or a Telegram API.
 type pdfConverter interface {
 	FetchPDF(ctx context.Context, u string) ([]byte, error)
+	FetchHTMLToPDF(ctx context.Context, content string) ([]byte, error)
 }
 
 type documentSender interface {
@@ -176,7 +178,9 @@ func (r *AttachmentRetrier) deliver(ctx context.Context, row *model.PendingAttac
 	convertCtx, cancel := context.WithTimeout(ctx, gotenbergHTTPTimeout)
 	defer cancel()
 
-	data, err := r.convert.FetchPDF(convertCtx, row.URL)
+	// The retrier holds no raw body, so a cached body is the only HTML source;
+	// without it the row converts its URL exactly as before.
+	data, err := r.fetchPendingPDF(convertCtx, row)
 	if err != nil {
 		r.retryLater(row, err)
 		return
@@ -215,6 +219,20 @@ func (r *AttachmentRetrier) deliver(ctx context.Context, row *model.PendingAttac
 		Int("attempts", row.Attempts+1).
 		Int("attachmentId", messageID(sent)).
 		Msg("resent notice pdf")
+}
+
+// fetchPendingPDF converts one pending notice. A cached body is used only
+// when the page itself is the login placeholder; checking it costs one fetch,
+// which is why this stays out of the normal path.
+func (r *AttachmentRetrier) fetchPendingPDF(ctx context.Context, row *model.PendingAttachment) ([]byte, error) {
+	if parsed, parseErr := url.Parse(row.URL); parseErr == nil && parsed.Host != "" {
+		if doc, err := fetchNoticePage(ctx, parsed, parsed.Host); err == nil && isLoginGatedNoticeBody(noticeBodyText(doc)) {
+			if body, lookupErr := dal.GetNoticeContent(row.URL); lookupErr == nil && body != nil && strings.TrimSpace(body.HTML) != "" {
+				return r.convert.FetchHTMLToPDF(ctx, wrapNoticeHTML(body.HTML, row.Title))
+			}
+		}
+	}
+	return r.convert.FetchPDF(ctx, row.URL)
 }
 
 // retryLater schedules the next attempt, honours a Telegram rate limit and
