@@ -1,10 +1,13 @@
 NAME=magnet
 BINDIR=bin
-TAG=$(shell git describe --tags $(shell git rev-list --tags --max-count=1))
-ifeq ($(TAG),)
+# The Docker build context has no .git, so both commands fail there and TAG
+# falls back to develop; VERSION is then overridden by the --build-arg VERSION.
+COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+TAG := $(shell git describe --tags $(shell git rev-list --tags --max-count=1 2>/dev/null) 2>/dev/null)
+ifeq ($(strip $(TAG)),)
 TAG := develop
 endif
-VERSION=$(TAG)-$(shell git rev-parse --short HEAD)
+VERSION ?= $(TAG)$(if $(COMMIT),-$(COMMIT))
 BUILDTIME=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 GO?=go
 GOBUILD=CGO_ENABLED=0 $(GO) build -trimpath -ldflags ' \
@@ -136,6 +139,12 @@ releases: $(gz_releases) $(zip_releases)
 
 build:
 	$(GOBUILD) -o $(BINDIR)/$(NAME) $(MAIN)
+
+version:
+	@echo $(VERSION)
+
+debug:
+	DEBUG_VERSION=$(VERSION) docker compose -f docker-compose.debug.yml up --build
 
 lint:
 	GOOS=darwin golangci-lint run ./...
