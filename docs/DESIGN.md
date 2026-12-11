@@ -322,8 +322,7 @@ the tab bar is its own row, so a scrolling `.screen` always ends above the bar.
   search + Add, list head with the archived toggle, then rows and — when the toggle is
   on — the archived group. Settings: page head, then three short groups — account (the
   identity row plus one access-state value), this device (language, appearance, reduced
-  motion, and one footnote saying those are stored here), and about (the version and the
-  help entry). The administrator console is one more row at the end of the account group,
+  motion), and about (the version and the help entry). The administrator console is one more row at the end of the account group,
   present only for that role — the role is what grants it, so it is not a group of its
   own. Records: page head (+ updated time), record count, search, rows.
 - A tab root has no refresh control. Freshness is a property of the page, not a button:
@@ -404,8 +403,8 @@ server-side where the dataset is paged (members, records, notices).
   no accent-coloured link row: those three dialects were removed in the compact pass
   because the same "label: value" relation was drawn four different ways on one screen.
 - A group may end with one `.group-note`: 12px muted, full width, no border — the one
-  qualifier that would otherwise need its own row ("these preferences live on this
-  phone"). Two notes on one page is the ceiling.
+  qualifier (a promise or a set of counters) that would otherwise need its own row.
+  Two notes on one page is the ceiling.
 - Deployment facts (build time, webhook state, stored counts) live in the administrator
   console, not on the settings root; the root only carries the app version.
 - Entry (Today): a two-column row — the title at 15/600 clamped to two lines with a 13px
@@ -417,6 +416,9 @@ server-side where the dataset is paged (members, records, notices).
   the head of the lead line — the slot the bot's chat message uses for the same marker.
   The star carries no visible word; its accessible name is the localised "招标 / Bid"
   label, so screen readers still hear why the row is marked.
+- The list is ordered server-side, because it is offset-paged: newest day first, and
+  within a day project-code matches first, then newest time. The day bucket keeps an
+  old starred notice from outranking today's rows; the star never reorders across days.
 - Archived rows mute the lead and swap actions to restore + delete.
 - Disabled member rows mute the name; the meta line says "Disabled".
 

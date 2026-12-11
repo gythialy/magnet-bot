@@ -235,7 +235,13 @@
 
   /** A clock time: 17:42. */
   function time(value) {
-    return formatDate(value, { hour: "2-digit", minute: "2-digit", hour12: false });
+    // Same reason as dateTime: a hand-written HH:mm is stable across engines
+    // (Intl can render midnight as 24:00 with hour12:false).
+    var date = parseISO(value);
+    if (!date) {
+      return "";
+    }
+    return pad2(date.getHours()) + ":" + pad2(date.getMinutes());
   }
 
   /** Month and day for a compact date: 10-31. */
@@ -245,13 +251,21 @@
 
   /** Month/day and time for a notice row: 10-31 08:12. */
   function dateTime(value) {
-    return formatDate(value, {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
+    // Hand-formatted: Intl's en-US shape is "10/31, 08:12", and the column needs
+    // the same compact numeric stamp in every language.
+    var date = parseISO(value);
+    if (!date) {
+      return "";
+    }
+    return (
+      pad2(date.getMonth() + 1) +
+      "-" +
+      pad2(date.getDate()) +
+      " " +
+      pad2(date.getHours()) +
+      ":" +
+      pad2(date.getMinutes())
+    );
   }
 
   /* DOM application ------------------------------------------------------ */

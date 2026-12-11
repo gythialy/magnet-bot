@@ -408,3 +408,66 @@ func TestE2EOfflineStrip(t *testing.T) {
 	}
 	e2eWaitTrue(t, page, "() => document.querySelector('[data-slot=\"offline\"]').hidden")
 }
+
+// Adjacent groups are separated by exactly one rule: a group opens with it,
+// and the last rendered child of the group above must not add another.
+func TestE2ESettingsGroupSeparators(t *testing.T) {
+	base, initData, _ := e2eApp(t)
+	e2eSeedAdmin(t)
+
+	page := e2ePage(t, base, initData)
+
+	// lastVisibleChild is shared by the probes below: hidden rows still take
+	// part in :last-child, so the rule owner is the last *visible* one.
+	const lastVisibleChild = `const last = (g) => { const kids = [...g.children].filter(k => !k.hidden); return kids[kids.length - 1]; };`
+
+	// boundaryDoubles: a group's last visible child and the next group must
+	// never both draw a rule.
+	const boundaryDoubles = `() => { ` + lastVisibleChild + ` let d = 0;
+		const g = [...document.querySelectorAll('.group')].filter(x => !x.hidden);
+		for (let i = 0; i + 1 < g.length; i++) {
+			const p = last(g[i]);
+			const a = p ? parseFloat(getComputedStyle(p).borderBottomWidth) : 0;
+			const b = parseFloat(getComputedStyle(g[i + 1]).borderTopWidth);
+			if (a > 0 && b > 0) d++;
+		}
+		return d; }`
+
+	// trailingRules: the last group must not leave a rule of its own before the
+	// tab bar (which draws the closing one).
+	const trailingRules = `() => { ` + lastVisibleChild + `
+		const g = [...document.querySelectorAll('.group')].filter(x => !x.hidden);
+		if (!g.length) return 0;
+		const p = last(g[g.length - 1]);
+		return p ? parseFloat(getComputedStyle(p).borderBottomWidth) : 0; }`
+
+	// headDoubles: the page head already closes with a rule, so the first group
+	// must not open with another one.
+	const headDoubles = `() => {
+		const h = document.querySelector('.page-head');
+		const g = [...document.querySelectorAll('.group')].filter(x => !x.hidden)[0];
+		if (!h || !g) return 0;
+		const a = parseFloat(getComputedStyle(h).borderBottomWidth);
+		const b = parseFloat(getComputedStyle(g).borderTopWidth);
+		return a > 0 && b > 0 ? 1 : 0; }`
+
+	probes := []struct{ name, js string }{
+		{"boundary", boundaryDoubles},
+		{"trailing", trailingRules},
+		{"head", headDoubles},
+	}
+
+	for _, route := range []string{"settings", "admin"} {
+		page.MustEval(`(name) => { window.location.hash = '#/' + name; }`, route)
+		e2eWaitTrue(t, page, `() => document.querySelectorAll('#view-`+route+` .group').length > 0`)
+		if route == "admin" {
+			e2eWaitTrue(t, page, `() => !document.querySelector('#view-admin [data-slot="content"]').hidden`)
+		}
+
+		for _, probe := range probes {
+			if doubles := page.MustEval(probe.js).Int(); doubles != 0 {
+				t.Errorf("#/%s: %d group %s(s) draw two rules", route, doubles, probe.name)
+			}
+		}
+	}
+}

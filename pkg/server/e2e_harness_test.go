@@ -37,7 +37,10 @@ import (
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 
+	"github.com/gythialy/magnet/pkg/dal"
 	"github.com/gythialy/magnet/pkg/model"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -96,6 +99,20 @@ func e2eApp(t *testing.T) (baseURL, initData string, now time.Time) {
 	t.Cleanup(srv.Close)
 
 	return srv.URL, apiTestInitData(t, now, testUserID), now
+}
+
+// e2eSeedAdmin makes the signed-in test account an administrator, so console
+// specs render the real page instead of its gate.
+func e2eSeedAdmin(t *testing.T) {
+	t.Helper()
+
+	// A fresh statement: the DAO's DB is bound to its own model, so creating
+	// a User on it would reuse the History schema.
+	db := dal.History.UnderlyingDB().Session(&gorm.Session{NewDB: true})
+	if err := db.AutoMigrate(&model.User{}, &model.Setting{}); err != nil {
+		t.Fatalf("migrate access schema: %v", err)
+	}
+	seedAdminTestUser(t, db, testUserID, model.RoleAdmin, true, false, "e2e admin")
 }
 
 // e2eSeedToday stores three notices published today plus two older ones, and

@@ -499,9 +499,11 @@ button {
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
+/* The client's button fill can fall under 4.5:1 with white text in the dark
+   theme, so the selected segment uses the soft accent with ink instead. */
 .segmented button.is-active {
-  background: var(--primary);
-  color: var(--primary-ink);
+  background: var(--accent-soft);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -542,18 +544,30 @@ button {
   outline: none;
 }
 
+/* 40px target around the 16px glyph: the tinted circle is the icon's own box,
+   not the button's, so the touch area grows without a bigger visual. */
 .search-clear {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--fill);
+  background: transparent;
   color: var(--ink);
   cursor: pointer;
+}
+
+.search-clear .icon {
+  width: 16px;
+  height: 16px;
+  padding: 4px;
+  box-sizing: content-box;
+  border-radius: 50%;
+  background: var(--fill);
 }
 
 .btn {
@@ -761,12 +775,15 @@ button {
 
 /* Grouped sections (settings, admin console) ----------------------------- */
 
-.group {
+/* One rule per boundary: a group opens with it, and the group above must not
+   also close with one. [hidden] nodes still match :last-child, hence the arm. */
+.group + .group {
+  margin-top: 26px;
   border-top: 1px solid var(--rule);
 }
 
-.group + .group {
-  margin-top: 26px;
+.group > :is(:last-child, :nth-last-child(1 of :not([hidden]))) {
+  border-bottom: 0;
 }
 
 .group-head {
@@ -809,6 +826,18 @@ button {
   width: 48px;
   height: 30px;
   flex: 0 0 auto;
+}
+
+/* The track stays 30px (24px small) but the label's hit area reaches the 44px
+   touch minimum; a pseudo-element grows it without moving the visual. */
+.switch::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 44px;
+  transform: translateY(-50%);
 }
 
 .switch input {
@@ -919,6 +948,13 @@ button {
 
 .list {
   border-top: 1px solid var(--rule);
+}
+
+/* The old answer stays readable while a new query runs; the fade is what says
+   it is no longer the current one. */
+.list[aria-busy="true"] {
+  opacity: 0.55;
+  transition: opacity var(--dur) var(--ease);
 }
 
 .entry {
@@ -1095,9 +1131,11 @@ button {
   bottom: 0;
   left: 0;
   z-index: 71;
+  display: flex;
+  flex-direction: column;
   max-height: 86vh;
-  overflow-y: auto;
-  /* Stops a gesture that reaches the sheet's scroll boundary from scrolling the
+  overflow: hidden;
+  /* Stops a gesture that reaches the body's scroll boundary from scrolling the
      page behind it. */
   overscroll-behavior: contain;
   padding: 6px 0 calc(14px + env(safe-area-inset-bottom));
@@ -1136,7 +1174,13 @@ button {
   margin-top: 2px;
 }
 
+/* The only scroller in a sheet: head, fields and actions stay put while long
+   notice text moves under them. */
 .sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2px 0 0;
 }
 
@@ -1169,6 +1213,7 @@ button {
   display: flex;
   gap: 8px;
   padding: 12px 16px 4px;
+  border-top: 1px solid var(--rule);
 }
 
 #toasts,
@@ -1693,20 +1738,35 @@ html[data-motion="reduce"] *::after {
   outline-offset: 1px;
 }
 
+/* Shared ring for controls whose component rules never drew one: link rows,
+   choices, the wide pager and the inline switches. */
+:where(.row.is-link, .choice, .head-action, .btn-wide, .toggle-inline input, .search-clear):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .btn-text:active {
   background: var(--fill);
 }
 
-/* The count of what arrived since the reader last looked. Accent is the one
-   colour that marks new content, so it carries the whole message. */
+/* The count of what arrived since the reader last looked; tapping it
+   acknowledges the batch. Accent carries the message, 44px target. */
 .head-new {
-  margin-left: -2px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-left: -6px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 650;
   line-height: 1.4;
   letter-spacing: 0;
   color: var(--accent);
   white-space: nowrap;
+  cursor: pointer;
 }
 
 /* Search mode swaps the title row for the field inside the same sticky head:
@@ -1739,12 +1799,12 @@ html[data-motion="reduce"] *::after {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--fill);
+  background: transparent;
   color: var(--ink);
   cursor: pointer;
 }
@@ -1856,12 +1916,6 @@ html[data-motion="reduce"] *::after {
   opacity: 0;
 }
 
-/* A row that arrived on refresh: one tint, then gone. The header badge owns the
-   lasting "something is new" message. */
-.entry.is-fresh {
-  background: var(--accent-soft);
-}
-
 /* Records badge in the tab bar. Ground-coloured text keeps the count readable
    on both the light accent and the brightened dark one. */
 .tab-badge {
@@ -1883,12 +1937,6 @@ html[data-motion="reduce"] *::after {
 
 .tab-badge[hidden] {
   display: none;
-}
-
-/* Rows, sheets and transitions all read these two durations. */
-:root {
-  --dur-fast: 180ms;
-  --dur-sheet: 240ms;
 }
 
 /* The range total: a small muted line at the far edge of the band, not a

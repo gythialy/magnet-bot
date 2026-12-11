@@ -158,9 +158,6 @@
     '<h3 class="group-title" data-i18n="set.access">' +
     staticText("set.access") +
     "</h3>" +
-    '<span class="aside-note" data-i18n="set.adminOnly">' +
-    staticText("set.adminOnly") +
-    "</span>" +
     "</div>" +
     '<div class="access-card">' +
     '<div class="access-state">' +
@@ -297,6 +294,7 @@
     }
     var last = sheet.lastFocus;
     sheet = null;
+    core.setBackgroundInert(false);
     if (last && typeof last.focus === "function") {
       last.focus();
     }
@@ -493,6 +491,7 @@
     if (focusTarget && typeof focusTarget.focus === "function") {
       focusTarget.focus();
     }
+    core.setBackgroundInert(true, el);
   }
 
   function textInput(value, placeholderKey) {
@@ -598,6 +597,10 @@
       return;
     }
     var key = event.key || "";
+    if (key === "Tab") {
+      core.trapFocus(sheet.el, event);
+      return;
+    }
     if (key === "Escape" || key === "Esc") {
       event.preventDefault();
       closeSheet();
@@ -1472,6 +1475,9 @@
     });
 
     document.addEventListener("keydown", onKeydown);
+    // The sheet is appended to <body>; a route change closes it so the inert
+    // shell it left behind is restored.
+    global.addEventListener("hashchange", closeSheet);
   }
 
   function onLang() {

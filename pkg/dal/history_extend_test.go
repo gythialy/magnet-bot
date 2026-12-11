@@ -553,6 +553,45 @@ func TestHistoryDao_SearchPaged(t *testing.T) {
 	})
 }
 
+// TestHistoryDao_SearchPagedDayGroupedStarredFirst pins the Today ordering:
+// newest day first, tender-code matches first within a day. The mid-day anchor
+// keeps the rows in one day regardless of when the test runs.
+func TestHistoryDao_SearchPagedDayGroupedStarredFirst(t *testing.T) {
+	setupTestDB(t)
+
+	const userID = int64(1)
+	day := time.Date(2026, 1, 15, 12, 0, 0, 0, time.Local)
+
+	if err := History.Insert([]*model.History{
+		{UserID: userID, URL: "https://example.com/plain-new", Title: "plain new", UpdatedAt: day},
+		{UserID: userID, URL: "https://example.com/star-old", Title: "star old", UpdatedAt: day.Add(-time.Hour), HasTenderCode: 1},
+		{UserID: userID, URL: "https://example.com/plain-old", Title: "plain old", UpdatedAt: day.Add(-2 * time.Hour)},
+		{UserID: userID, URL: "https://example.com/star-yesterday", Title: "star yesterday", UpdatedAt: day.AddDate(0, 0, -1), HasTenderCode: 1},
+	}); err != nil {
+		t.Fatalf("insert history: %v", err)
+	}
+
+	result, total, err := History.SearchPaged(userID, nil, "", 0, 10)
+	if err != nil {
+		t.Fatalf("SearchPaged() error: %v", err)
+	}
+	if total != 4 || len(result) != 4 {
+		t.Fatalf("total = %d rows = %d, want 4 and 4", total, len(result))
+	}
+	want := []string{
+		"https://example.com/star-old",
+		"https://example.com/plain-new",
+		"https://example.com/plain-old",
+		// The star does not lift a row above a newer day.
+		"https://example.com/star-yesterday",
+	}
+	for i, url := range want {
+		if result[i].URL != url {
+			t.Errorf("row[%d] = %q, want %q", i, result[i].URL, url)
+		}
+	}
+}
+
 // TestAlarmDao_SearchPaged covers the offset-based alarm query: optional
 // credit-name filter, newest start date first, real total, and user scoping.
 func TestAlarmDao_SearchPaged(t *testing.T) {
