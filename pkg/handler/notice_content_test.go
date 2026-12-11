@@ -33,9 +33,6 @@ func noticeContentTestContext(t *testing.T, host string) *BotContext {
 	dal.SetDefault(db)
 	t.Cleanup(func() {
 		*dal.Q = previous
-		dal.Alarm = &dal.Q.Alarm
-		dal.History = &dal.Q.History
-		dal.Keyword = &dal.Q.Keyword
 		if sqlDB, dbErr := db.DB(); dbErr == nil {
 			_ = sqlDB.Close()
 		}

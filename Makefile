@@ -14,7 +14,7 @@ GOBUILD=CGO_ENABLED=0 $(GO) build -trimpath -ldflags ' \
 		-X "github.com/gythialy/magnet/pkg/constant.Version=$(VERSION)" \
 		-X "github.com/gythialy/magnet/pkg/constant.BuildTime=$(BUILDTIME)" \
 		-w -s -buildid='
-GO_FMT_FILES := $(shell find . -type f -name "*.go" ! -name "*gen.go")
+GO_FMT_FILES := $(shell find . -type f -name "*.go")
 MAIN=cmd/server/main.go
 
 PLATFORM_LIST = \
@@ -153,10 +153,8 @@ lint:
 	GOOS=freebsd golangci-lint run ./...
 	GOOS=openbsd golangci-lint run ./...
 
-# Test_historyQuery/Test_alarmQuery are generated gorm/gen smoke tests that
-# fail against the real schema; they are skipped rather than edited.
 test:
-	go test -race ./... -skip 'Test_(alarmQuery|historyQuery)'
+	go test -race ./...
 
 # Browser-driven specs. They need Chromium or Chrome: E2E_CHROME_BIN names one,
 # otherwise the usual install paths are probed and the specs skip.

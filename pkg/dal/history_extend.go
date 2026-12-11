@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/gythialy/magnet/pkg/model"
-	"gorm.io/gen/field"
 	"gorm.io/gorm/clause"
 )
 
@@ -16,9 +15,14 @@ const (
 	defaultDays = 30
 )
 
+// history is the DAO for histories. It carries no state: every method reads Q.db.
+type history struct{}
+
 func (h *history) IsUrlExist(userId int64, url string) (bool, error) {
-	count, err := h.Where(h.UserID.Eq(userId), h.URL.Eq(url)).Count()
-	if err != nil {
+	var count int64
+	if err := Q.db.Model(&model.History{}).
+		Where(model.ColumnHistoryUserID+" = ? AND "+model.ColumnHistoryURL+" = ?", userId, url).
+		Count(&count).Error; err != nil {
 		return false, err
 	}
 	return count > 0, nil
@@ -29,19 +33,25 @@ func (h *history) Clean(days int) error {
 		days = defaultDays
 	}
 	date := time.Now().AddDate(0, 0, -days)
-	_, err := h.Where(h.UpdatedAt.Lt(date)).Delete()
-	return err
+	res := Q.db.Where(model.ColumnHistoryUpdatedAt+" < ?", date).Delete(&model.History{})
+	return res.Error
 }
 
 func (h *history) GetByUserId(userId int64) ([]*model.History, error) {
-	return h.Where(h.UserID.Eq(userId)).Find()
+	var rows []*model.History
+	if err := Q.db.Model(&model.History{}).
+		Where(model.ColumnHistoryUserID+" = ?", userId).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (h *history) Insert(data []*model.History) error {
-	return h.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: h.UserID.ColumnName().String()}, {Name: h.URL.ColumnName().String()}},
-		DoUpdates: clause.AssignmentColumns([]string{h.Title.ColumnName().String(), h.UpdatedAt.ColumnName().String()}),
-	}).CreateInBatches(data, batchSize)
+	return Q.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: model.ColumnHistoryUserID}, {Name: model.ColumnHistoryURL}},
+		DoUpdates: clause.AssignmentColumns([]string{model.ColumnHistoryTitle, model.ColumnHistoryUpdatedAt}),
+	}).CreateInBatches(data, batchSize).Error
 }
 
 // InsertIfAbsent claims a URL via the (user_id, url) unique constraint: it
@@ -49,25 +59,24 @@ func (h *history) Insert(data []*model.History) error {
 // it, so concurrent callers can never both push the same project. See
 // dal.InsertIfAbsent.
 func (h *history) InsertIfAbsent(history *model.History) (bool, error) {
-	return InsertIfAbsent(h.UnderlyingDB(), history,
-		h.UserID.ColumnName().String(), h.URL.ColumnName().String())
+	return InsertIfAbsent(Q.db, history, model.ColumnHistoryUserID, model.ColumnHistoryURL)
 }
 
 // Remove deletes a history record. It is used to roll back a claim when the
 // project message failed to send, so the next run can retry it.
 func (h *history) Remove(userId int64, url string) error {
-	_, err := h.Where(h.UserID.Eq(userId), h.URL.Eq(url)).Delete()
-	return err
+	res := Q.db.Where(model.ColumnHistoryUserID+" = ? AND "+model.ColumnHistoryURL+" = ?", userId, url).Delete(&model.History{})
+	return res.Error
 }
 
 func (h *history) SearchByTitle(userId int64, term string, page, pageSize int) ([]*model.History, int64) {
-	query := h.Where(h.UserID.Eq(userId))
+	query := Q.db.Model(&model.History{}).Where(model.ColumnHistoryUserID+" = ?", userId)
 	if term != "" {
 		// Where returns a new query; assigning keeps the filter explicit.
-		query = query.Where(h.Title.Like("%" + term + "%"))
+		query = query.Where(model.ColumnHistoryTitle+" LIKE ?", "%"+term+"%")
 	}
 	offset := (page - 1) * pageSize
-	result, total, err := query.Order(h.UpdatedAt.Desc()).FindByPage(offset, pageSize)
+	result, total, err := findByPage[model.History](query.Order(model.ColumnHistoryUpdatedAt+" DESC"), offset, pageSize)
 	if err != nil {
 		return nil, 0
 	}
@@ -82,7 +91,7 @@ func (h *history) SearchByTitle(userId int64, term string, page, pageSize int) (
 // It is idempotent — rows that already contain "://" are untouched — so it is
 // a cheap no-op on every start once the backfill has happened.
 func (h *history) NormalizeURLs() (int64, error) {
-	db := h.UnderlyingDB()
+	db := Q.db
 
 	// db.Name() is the dialector name: SQLite concatenates with "||", MySQL
 	// needs CONCAT (it reads "||" as OR).
@@ -90,7 +99,7 @@ func (h *history) NormalizeURLs() (int64, error) {
 	if db.Name() == "mysql" {
 		expr = "url = CONCAT('https://', url)"
 	}
-	res := db.Exec("UPDATE " + h.TableName() + " SET " + expr + " WHERE url NOT LIKE '%://%'")
+	res := db.Exec("UPDATE " + model.TableNameHistory + " SET " + expr + " WHERE url NOT LIKE '%://%'")
 	if res.Error != nil {
 		return 0, res.Error
 	}
@@ -98,11 +107,20 @@ func (h *history) NormalizeURLs() (int64, error) {
 }
 
 func (h *history) CountByUserId(userId int64) int64 {
-	count, err := h.Where(h.UserID.Eq(userId)).Count()
-	if err != nil {
+	var count int64
+	if err := Q.db.Model(&model.History{}).
+		Where(model.ColumnHistoryUserID+" = ?", userId).
+		Count(&count).Error; err != nil {
 		return 0
 	}
 	return count
+}
+
+// CountAll returns the total number of history rows, for the admin status page.
+func (h *history) CountAll() (int64, error) {
+	var total int64
+	err := Q.db.Model(&model.History{}).Count(&total).Error
+	return total, err
 }
 
 // dayOrderSQL buckets rows by the calendar day the user saw; SQLite's date()
@@ -129,19 +147,18 @@ func dayOrderSQL(dialector string) string {
 // instead of collapsing it to an empty page — the endpoint must be able to
 // answer 500 rather than pretend the user has no records.
 func (h *history) SearchPaged(userId int64, since *time.Time, term string, offset, limit int) ([]*model.History, int64, error) {
-	query := h.Where(h.UserID.Eq(userId))
+	query := Q.db.Model(&model.History{}).Where(model.ColumnHistoryUserID+" = ?", userId)
 	if since != nil {
-		query = query.Where(h.UpdatedAt.Gte(*since))
+		query = query.Where(model.ColumnHistoryUpdatedAt+" >= ?", *since)
 	}
 	if term != "" {
-		query = query.Where(h.Title.Like("%" + term + "%"))
+		query = query.Where(model.ColumnHistoryTitle+" LIKE ?", "%"+term+"%")
 	}
 
 	// Server-side because paging is offset-based: a client sort would
 	// reshuffle on "load more". The day bucket keeps old stars in their day.
-	dayBucket := field.NewUnsafeFieldRaw(dayOrderSQL(h.UnderlyingDB().Name())).Desc()
-	result, total, err := query.Order(dayBucket, h.HasTenderCode.Desc(), h.UpdatedAt.Desc()).
-		FindByPage(offset, limit)
+	order := dayOrderSQL(Q.db.Name()) + " DESC, " + model.ColumnHistoryHasTenderCode + " DESC, " + model.ColumnHistoryUpdatedAt + " DESC"
+	result, total, err := findByPage[model.History](query.Order(order), offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -155,19 +172,20 @@ const timeBoundLayout = "2006-01-02 15:04:05.999999999-07:00"
 // ListTenderCodeBetween returns every starred history row in [start, end),
 // ordered by user and then time so callers can group without re-sorting.
 func (h *history) ListTenderCodeBetween(start, end time.Time) ([]*model.History, error) {
-	db := h.UnderlyingDB()
+	db := Q.db
 
 	// SQLite keeps datetimes as offset text, so a text compare would rank by
 	// spelling; julianday puts both sides on one timeline. MySQL is native.
-	condition := "julianday(updated_at) >= julianday(?) AND julianday(updated_at) < julianday(?)"
+	condition := "julianday(" + model.ColumnHistoryUpdatedAt + ") >= julianday(?) AND julianday(" + model.ColumnHistoryUpdatedAt + ") < julianday(?)"
 	if db.Name() == "mysql" {
-		condition = "updated_at >= ? AND updated_at < ?"
+		condition = model.ColumnHistoryUpdatedAt + " >= ? AND " + model.ColumnHistoryUpdatedAt + " < ?"
 	}
 
 	var rows []*model.History
-	err := db.Where("has_tender_code <> 0").
+	err := db.Model(&model.History{}).
+		Where(model.ColumnHistoryHasTenderCode+" <> 0").
 		Where(condition, start.Format(timeBoundLayout), end.Format(timeBoundLayout)).
-		Order("user_id, updated_at").
+		Order(model.ColumnHistoryUserID + ", " + model.ColumnHistoryUpdatedAt).
 		Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -179,11 +197,12 @@ func (h *history) GetTodayByUserId(userId int64, page, pageSize int) ([]*model.H
 	now := time.Now()
 	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
-	query := h.Where(h.UserID.Eq(userId), h.UpdatedAt.Gte(startOfDay))
+	query := Q.db.Model(&model.History{}).Where(model.ColumnHistoryUserID+" = ? AND "+model.ColumnHistoryUpdatedAt+" >= ?", userId, startOfDay)
 
 	offset := (page - 1) * pageSize
 	// Same order as SearchPaged so the bot's /today matches the Mini App.
-	result, total, err := query.Order(h.HasTenderCode.Desc(), h.UpdatedAt.Desc()).FindByPage(offset, pageSize)
+	result, total, err := findByPage[model.History](
+		query.Order(model.ColumnHistoryHasTenderCode+" DESC, "+model.ColumnHistoryUpdatedAt+" DESC"), offset, pageSize)
 	if err != nil {
 		return nil, 0
 	}

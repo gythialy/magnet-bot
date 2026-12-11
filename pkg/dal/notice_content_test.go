@@ -29,9 +29,6 @@ func setupNoticeContentTestDB(t *testing.T) *gorm.DB {
 	SetDefault(db)
 	t.Cleanup(func() {
 		*Q = previous
-		Alarm = &Q.Alarm
-		History = &Q.History
-		Keyword = &Q.Keyword
 		if sqlDB, dbErr := db.DB(); dbErr == nil {
 			_ = sqlDB.Close()
 		}

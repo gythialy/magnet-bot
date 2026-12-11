@@ -106,9 +106,9 @@ func e2eApp(t *testing.T) (baseURL, initData string, now time.Time) {
 func e2eSeedAdmin(t *testing.T) {
 	t.Helper()
 
-	// A fresh statement: the DAO's DB is bound to its own model, so creating
-	// a User on it would reuse the History schema.
-	db := dal.History.UnderlyingDB().Session(&gorm.Session{NewDB: true})
+	// A fresh statement, so the AutoMigrate below does not inherit whatever
+	// model the last statement in this session was bound to.
+	db := dal.DB().Session(&gorm.Session{NewDB: true})
 	if err := db.AutoMigrate(&model.User{}, &model.Setting{}); err != nil {
 		t.Fatalf("migrate access schema: %v", err)
 	}

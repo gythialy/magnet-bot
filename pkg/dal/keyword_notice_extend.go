@@ -18,13 +18,13 @@ func MarkKeywordMatch(keywordID int32, url string) (bool, error) {
 		KeywordID: keywordID,
 		URL:       url,
 		CreatedAt: time.Now(),
-	}, "keyword_id", "url")
+	}, model.ColumnKeywordNoticeKeywordID, model.ColumnKeywordNoticeURL)
 }
 
 // PruneKeywordMatches drops dedupe rows older than the retention window and
 // reports how many were removed.
 func PruneKeywordMatches(now time.Time) (int64, error) {
-	res := Q.db.Where("created_at < ?", now.Add(-keywordNoticeRetention)).
+	res := Q.db.Where(model.ColumnKeywordNoticeCreatedAt+" < ?", now.Add(-keywordNoticeRetention)).
 		Delete(&model.KeywordNotice{})
 	return res.RowsAffected, res.Error
 }
@@ -43,11 +43,13 @@ func KeywordMatchesByURL(userID int64, urls []string) (map[string][]string, erro
 	}
 
 	var rows []row
+	// The JOIN carries the soft-delete predicate explicitly: Table() has no
+	// model to attach it to, and a deleted keyword must not resurface here.
 	err := Q.db.Table("keyword_notices AS kn").
-		Select("kn.url AS url, k.keyword AS keyword").
-		Joins("JOIN keywords AS k ON k.id = kn.keyword_id").
-		Where("k.user_id = ? AND kn.url IN ?", userID, urls).
-		Order("kn.url, k.id").
+		Select("kn."+model.ColumnKeywordNoticeURL+" AS url, k."+model.ColumnKeywordKeyword+" AS keyword").
+		Joins("JOIN "+model.TableNameKeyword+" AS k ON k."+model.ColumnKeywordID+" = kn."+model.ColumnKeywordNoticeKeywordID).
+		Where("k."+model.ColumnKeywordUserID+" = ? AND k."+model.ColumnKeywordDeletedAt+" IS NULL AND kn."+model.ColumnKeywordNoticeURL+" IN ?", userID, urls).
+		Order("kn." + model.ColumnKeywordNoticeURL + ", k." + model.ColumnKeywordID).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -72,10 +74,12 @@ func KeywordLastHits(userID int64) (map[int32]time.Time, error) {
 	}
 
 	var rows []hit
+	// Same soft-delete predicate as KeywordMatchesByURL: the dedupe log of a
+	// deleted keyword must not answer for it.
 	err := Q.db.Table("keyword_notices AS kn").
-		Select("kn.keyword_id AS keyword_id, kn.created_at AS created_at").
-		Joins("JOIN keywords AS k ON k.id = kn.keyword_id").
-		Where("k.user_id = ?", userID).
+		Select("kn."+model.ColumnKeywordNoticeKeywordID+" AS keyword_id, kn."+model.ColumnKeywordNoticeCreatedAt+" AS created_at").
+		Joins("JOIN "+model.TableNameKeyword+" AS k ON k."+model.ColumnKeywordID+" = kn."+model.ColumnKeywordNoticeKeywordID).
+		Where("k."+model.ColumnKeywordUserID+" = ? AND k."+model.ColumnKeywordDeletedAt+" IS NULL", userID).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err

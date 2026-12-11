@@ -15,9 +15,8 @@ import (
 )
 
 // User is the hand-written DAO for the access-control tables. It is a package
-// singleton rather than a field of Query because the Query type is generated and
-// must not be edited; every method reads the current Q.db, so SetDefault binds
-// it exactly like the generated DAOs.
+// singleton like Alarm, History and Keyword: every method reads the current
+// Q.db, so SetDefault binds all of them the same way.
 var User = &user{}
 
 // Sentinel errors of the access-control guards. They are exported so the
@@ -123,7 +122,7 @@ func (u *user) Get(userID int64) (*model.User, bool) {
 // "not found" (gorm.ErrRecordNotFound) from a storage failure.
 func (u *user) loadRow(userID int64) (*model.User, error) {
 	var row model.User
-	if err := Q.db.Where("user_id = ?", userID).Take(&row).Error; err != nil {
+	if err := Q.db.Where(model.ColumnUserUserID+" = ?", userID).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	return &row, nil
@@ -159,9 +158,9 @@ type UserFilter struct {
 // selects the member-picker order (last_seen desc, never-seen last, id
 // tie-break); the default stays account id ascending.
 func (u *user) ListFiltered(f UserFilter, offset, limit int, recent bool) ([]*model.User, int64) {
-	order := "user_id ASC"
+	order := model.ColumnUserUserID + " ASC"
 	if recent {
-		order = "(last_seen IS NULL) ASC, last_seen DESC, user_id ASC"
+		order = "(" + model.ColumnUserLastSeen + " IS NULL) ASC, " + model.ColumnUserLastSeen + " DESC, " + model.ColumnUserUserID + " ASC"
 	}
 	return u.list(f, offset, limit, order)
 }
@@ -179,7 +178,7 @@ func (u *user) list(f UserFilter, offset, limit int, order string) ([]*model.Use
 
 	filter := func(db *gorm.DB) *gorm.DB {
 		if f.Enabled != nil {
-			db = db.Where("enabled = ?", *f.Enabled)
+			db = db.Where(model.ColumnUserEnabled+" = ?", *f.Enabled)
 		}
 		if term == "" {
 			return db
@@ -188,9 +187,9 @@ func (u *user) list(f UserFilter, offset, limit int, order string) ([]*model.Use
 		// treated as wildcards, which matches the other search endpoints of the
 		// bot (and keeps the SQL identical across dialects).
 		if id, err := strconv.ParseInt(term, 10, 64); err == nil {
-			return db.Where("user_id = ? OR remark LIKE ?", id, "%"+term+"%")
+			return db.Where(model.ColumnUserUserID+" = ? OR "+model.ColumnUserRemark+" LIKE ?", id, "%"+term+"%")
 		}
-		return db.Where("remark LIKE ?", "%"+term+"%")
+		return db.Where(model.ColumnUserRemark+" LIKE ?", "%"+term+"%")
 	}
 
 	var total int64
@@ -269,7 +268,7 @@ func applyEnvUser(db *gorm.DB, userID int64, role int32) (bool, error) {
 	now := time.Now()
 
 	var row model.User
-	err := db.Where("user_id = ?", userID).Take(&row).Error
+	err := db.Where(model.ColumnUserUserID+" = ?", userID).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		created := &model.User{
 			UserID:    userID,
@@ -287,12 +286,12 @@ func applyEnvUser(db *gorm.DB, userID int64, role int32) (bool, error) {
 
 	updates := make(map[string]any, 3)
 	if !row.FromEnv {
-		updates["from_env"] = true
+		updates[model.ColumnUserFromEnv] = true
 	}
 	if role == model.RoleAdmin && row.Role != model.RoleAdmin {
-		updates["role"] = model.RoleAdmin
+		updates[model.ColumnUserRole] = model.RoleAdmin
 		if !row.Enabled {
-			updates["enabled"] = true
+			updates[model.ColumnUserEnabled] = true
 		}
 	}
 	if len(updates) == 0 {
@@ -301,8 +300,8 @@ func applyEnvUser(db *gorm.DB, userID int64, role int32) (bool, error) {
 		return false, nil
 	}
 
-	updates["updated_at"] = now
-	return false, db.Model(&model.User{}).Where("user_id = ?", userID).Updates(updates).Error
+	updates[model.ColumnUserUpdatedAt] = now
+	return false, db.Model(&model.User{}).Where(model.ColumnUserUserID+" = ?", userID).Updates(updates).Error
 }
 
 // SyncFromEnv aligns the users table with the two environment lists and reports
@@ -353,7 +352,7 @@ func (u *user) SyncFromEnv(managers, allowed []int64) (added, removed int64, err
 		}
 
 		var stale []model.User
-		if err := tx.Where("from_env = ?", true).Find(&stale).Error; err != nil {
+		if err := tx.Where(model.ColumnUserFromEnv+" = ?", true).Find(&stale).Error; err != nil {
 			return err
 		}
 		for i := range stale {
@@ -363,8 +362,8 @@ func (u *user) SyncFromEnv(managers, allowed []int64) (added, removed int64, err
 			}
 
 			updates := map[string]any{
-				"from_env":   false,
-				"updated_at": time.Now(),
+				model.ColumnUserFromEnv:   false,
+				model.ColumnUserUpdatedAt: time.Now(),
 			}
 
 			if row.Role == model.RoleAdmin && countEnabledAdminsExcept(tx, row.UserID) == 0 {
@@ -374,10 +373,10 @@ func (u *user) SyncFromEnv(managers, allowed []int64) (added, removed int64, err
 				slog.Warn("kept administrator role for an account no longer listed in the environment")
 				slog.Debug("kept environment administrator", "user_id", row.UserID)
 			} else if row.Role == model.RoleAdmin {
-				updates["role"] = model.RoleUser
+				updates[model.ColumnUserRole] = model.RoleUser
 			}
 
-			if err := tx.Model(&model.User{}).Where("user_id = ?", row.UserID).Updates(updates).Error; err != nil {
+			if err := tx.Model(&model.User{}).Where(model.ColumnUserUserID+" = ?", row.UserID).Updates(updates).Error; err != nil {
 				return err
 			}
 			removed++
@@ -414,7 +413,7 @@ func EnsureBootstrap(managers, allowed []int64) (string, error) {
 	mode := model.AccessModeOff
 
 	var admins int64
-	if err := Q.db.Model(&model.User{}).Where("role = ?", model.RoleAdmin).Count(&admins).Error; err != nil {
+	if err := Q.db.Model(&model.User{}).Where(model.ColumnUserRole+" = ?", model.RoleAdmin).Count(&admins).Error; err != nil {
 		return "", err
 	}
 	if admins > 0 {
@@ -451,19 +450,19 @@ func (u *user) Update(actorID, targetID int64, patch UserPatch) (*model.User, er
 	updates := make(map[string]any, 4)
 
 	if patch.Remark != nil && *patch.Remark != target.Remark {
-		updates["remark"] = *patch.Remark
+		updates[model.ColumnUserRemark] = *patch.Remark
 	}
 
 	demoted := patch.Role != nil && *patch.Role == model.RoleUser && target.Role == model.RoleAdmin
 	promoted := patch.Role != nil && *patch.Role == model.RoleAdmin && target.Role != model.RoleAdmin
 	if demoted || promoted {
-		updates["role"] = *patch.Role
+		updates[model.ColumnUserRole] = *patch.Role
 	}
 
 	disabled := patch.Enabled != nil && !*patch.Enabled && target.Enabled
 	reenabled := patch.Enabled != nil && *patch.Enabled && !target.Enabled
 	if disabled || reenabled {
-		updates["enabled"] = *patch.Enabled
+		updates[model.ColumnUserEnabled] = *patch.Enabled
 	}
 
 	// Only a reduction of authority is guarded. Promoting, re-enabling or
@@ -486,8 +485,8 @@ func (u *user) Update(actorID, targetID int64, patch UserPatch) (*model.User, er
 		return target, nil
 	}
 
-	updates["updated_at"] = time.Now()
-	result := Q.db.Model(&model.User{}).Where("user_id = ?", targetID).Updates(updates)
+	updates[model.ColumnUserUpdatedAt] = time.Now()
+	result := Q.db.Model(&model.User{}).Where(model.ColumnUserUserID+" = ?", targetID).Updates(updates)
 	if result.Error != nil {
 		return nil, result.Error
 	}
@@ -524,7 +523,7 @@ func (u *user) Delete(actorID, targetID int64) error {
 		return ErrLastAdmin
 	}
 
-	result := Q.db.Where("user_id = ?", targetID).Delete(&model.User{})
+	result := Q.db.Where(model.ColumnUserUserID+" = ?", targetID).Delete(&model.User{})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -543,7 +542,7 @@ func (u *user) Delete(actorID, targetID int64) error {
 // It returns ErrNotFound when no row matched, so a caller can ignore the error
 // (a stranger has no row) without silently believing the write landed.
 func (u *user) SetLastSeen(userID int64, at time.Time) error {
-	result := Q.db.Model(&model.User{}).Where("user_id = ?", userID).UpdateColumn("last_seen", at)
+	result := Q.db.Model(&model.User{}).Where(model.ColumnUserUserID+" = ?", userID).UpdateColumn(model.ColumnUserLastSeen, at)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -564,10 +563,10 @@ func (u *user) SetLastSeen(userID int64, at time.Time) error {
 // error for a stranger. A zero RowsAffected is checked against the row's
 // existence: MySQL reports 0 for a statement that rewrites the same values.
 func (u *user) Touch(userID int64, at time.Time, name, username string) error {
-	result := Q.db.Model(&model.User{}).Where("user_id = ?", userID).UpdateColumns(map[string]any{
-		"last_seen": at,
-		"name":      name,
-		"username":  username,
+	result := Q.db.Model(&model.User{}).Where(model.ColumnUserUserID+" = ?", userID).UpdateColumns(map[string]any{
+		model.ColumnUserLastSeen: at,
+		"name":                   name,
+		"username":               username,
 	})
 	if result.Error != nil {
 		return result.Error
@@ -588,7 +587,7 @@ func (u *user) Touch(userID int64, at time.Time, name, username string) error {
 // closed: a broken count must not be read as "there are plenty of admins".
 func (u *user) CountActiveAdmins() int64 {
 	var count int64
-	if err := Q.db.Model(&model.User{}).Where("role = ? AND enabled = ?", model.RoleAdmin, true).Count(&count).Error; err != nil {
+	if err := Q.db.Model(&model.User{}).Where(model.ColumnUserRole+" = ? AND "+model.ColumnUserEnabled+" = ?", model.RoleAdmin, true).Count(&count).Error; err != nil {
 		return 0
 	}
 	return count
@@ -700,7 +699,7 @@ func (u *user) loadUser(userID int64) (*model.User, bool) {
 func countEnabledAdminsExcept(db *gorm.DB, userID int64) int64 {
 	var count int64
 	if err := db.Model(&model.User{}).
-		Where("role = ? AND enabled = ? AND user_id <> ?", model.RoleAdmin, true, userID).
+		Where(model.ColumnUserRole+" = ? AND "+model.ColumnUserEnabled+" = ? AND "+model.ColumnUserUserID+" <> ?", model.RoleAdmin, true, userID).
 		Count(&count).Error; err != nil {
 		return 0
 	}

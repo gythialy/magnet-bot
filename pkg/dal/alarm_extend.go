@@ -22,6 +22,9 @@ var emptyTime, _ = time.Parse("2006-01-02 15:04:05-07:00", "0001-01-01 00:00:00+
 // tests can pin "now" instead of waiting for a date boundary to pass.
 var alarmClock = time.Now
 
+// alarm is the DAO for alarms. It carries no state: every method reads Q.db.
+type alarm struct{}
+
 // AlarmInForce reports whether the punishment is still in force at now.
 //
 // A nil, zero or year-1 end date means "no end date". Otherwise the end date is
@@ -55,7 +58,7 @@ func (a *alarm) Clean() error {
 	now := alarmClock()
 	// end_date <> emptyTime keeps open-ended punishments, which have no end
 	// date; NULL rows never match either predicate and are kept as well.
-	res := a.UnderlyingDB().
+	res := Q.db.
 		Where("end_date <> ? AND julianday(end_date) < julianday(?)", emptyTime, now).
 		Delete(&model.Alarm{})
 	return res.Error
@@ -65,14 +68,17 @@ func (a *alarm) Clean() error {
 // when the pair has no row. The claim uses it to tell one punishment apart from
 // another instead of trusting the end date alone.
 func (a *alarm) GetByUserAndCode(userId int64, creditCode string) (*model.Alarm, error) {
-	row, err := a.Where(a.UserID.Eq(userId), a.CreditCode.Eq(creditCode)).First()
+	var row model.Alarm
+	err := Q.db.Model(&model.Alarm{}).
+		Where(model.ColumnAlarmUserID+" = ? AND "+model.ColumnAlarmCreditCode+" = ?", userId, creditCode).
+		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return row, nil
+	return &row, nil
 }
 
 // IsExist reports whether the user still holds an in-force claim for the
@@ -86,17 +92,24 @@ func (a *alarm) IsExist(userId int64, creditCode string) (bool, error) {
 }
 
 func (a *alarm) GetById(userId int64, businessId string) (*model.Alarm, error) {
-	return a.Where(a.BusinessID.Eq(businessId)).Where(a.UserID.Eq(userId)).First()
+	var row model.Alarm
+	err := Q.db.Model(&model.Alarm{}).
+		Where("business_id = ? AND "+model.ColumnAlarmUserID+" = ?", businessId, userId).
+		First(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 func (a *alarm) SearchByName(userId int64, term string, page, pageSize int) ([]*model.Alarm, int64) {
 	offset := (page - 1) * pageSize
 
-	query := a.Where(a.UserID.Eq(userId))
+	query := Q.db.Model(&model.Alarm{}).Where(model.ColumnAlarmUserID+" = ?", userId)
 	if term != "" {
-		query = query.Where(a.CreditName.Like("%" + term + "%"))
+		query = query.Where(model.ColumnAlarmCreditName+" LIKE ?", "%"+term+"%")
 	}
-	result, total, err := query.Order(a.StartDate.Desc()).FindByPage(offset, pageSize)
+	result, total, err := findByPage[model.Alarm](query.Order(model.ColumnAlarmStartDate+" DESC"), offset, pageSize)
 	if err != nil {
 		return nil, 0
 	}
@@ -112,12 +125,12 @@ func (a *alarm) SearchByName(userId int64, term string, page, pageSize int) ([]*
 // page number, and it returns the error instead of swallowing it so the
 // endpoint can distinguish "empty" from "broken".
 func (a *alarm) SearchPaged(userId int64, term string, offset, limit int) ([]*model.Alarm, int64, error) {
-	query := a.Where(a.UserID.Eq(userId))
+	query := Q.db.Model(&model.Alarm{}).Where(model.ColumnAlarmUserID+" = ?", userId)
 	if term != "" {
-		query = query.Where(a.CreditName.Like("%" + term + "%"))
+		query = query.Where(model.ColumnAlarmCreditName+" LIKE ?", "%"+term+"%")
 	}
 
-	result, total, err := query.Order(a.StartDate.Desc()).FindByPage(offset, limit)
+	result, total, err := findByPage[model.Alarm](query.Order(model.ColumnAlarmStartDate+" DESC"), offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -125,10 +138,10 @@ func (a *alarm) SearchPaged(userId int64, term string, offset, limit int) ([]*mo
 }
 
 func (a *alarm) Insert(data []*model.Alarm) error {
-	return a.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: a.UserID.ColumnName().String()}, {Name: a.CreditCode.ColumnName().String()}},
+	return Q.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: model.ColumnAlarmUserID}, {Name: model.ColumnAlarmCreditCode}},
 		UpdateAll: true,
-	}).CreateInBatches(data, batchSize)
+	}).CreateInBatches(data, batchSize).Error
 }
 
 // InsertIfAbsent claims an alarm via the (user_id, credit_code) unique
@@ -136,15 +149,22 @@ func (a *alarm) Insert(data []*model.Alarm) error {
 // this call created it, so concurrent callers can never both push the same
 // alarm. See dal.InsertIfAbsent.
 func (a *alarm) InsertIfAbsent(alarm *model.Alarm) (bool, error) {
-	return InsertIfAbsent(a.UnderlyingDB(), alarm,
-		a.UserID.ColumnName().String(), a.CreditCode.ColumnName().String())
+	return InsertIfAbsent(Q.db, alarm, model.ColumnAlarmUserID, model.ColumnAlarmCreditCode)
 }
 
 // Remove deletes an alarm record. It is used to roll back a claim when the
 // message failed to send, so the next run can retry it.
 func (a *alarm) Remove(userId int64, creditCode string) error {
-	_, err := a.Where(a.UserID.Eq(userId), a.CreditCode.Eq(creditCode)).Delete()
-	return err
+	res := Q.db.Where(model.ColumnAlarmUserID+" = ? AND "+model.ColumnAlarmCreditCode+" = ?", userId, creditCode).
+		Delete(&model.Alarm{})
+	return res.Error
+}
+
+// CountAll returns the total number of alarm rows, for the admin status page.
+func (a *alarm) CountAll() (int64, error) {
+	var total int64
+	err := Q.db.Model(&model.Alarm{}).Count(&total).Error
+	return total, err
 }
 
 // AlarmStartsSince counts the account's records whose start date is later than
@@ -156,8 +176,8 @@ func (a *alarm) Remove(userId int64, creditCode string) error {
 func AlarmStartsSince(userID int64, since time.Time) (int64, error) {
 	var starts []time.Time
 	if err := Q.db.Model(&model.Alarm{}).
-		Where("user_id = ?", userID).
-		Pluck("start_date", &starts).Error; err != nil {
+		Where(model.ColumnAlarmUserID+" = ?", userID).
+		Pluck(model.ColumnAlarmStartDate, &starts).Error; err != nil {
 		return 0, err
 	}
 

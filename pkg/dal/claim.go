@@ -14,7 +14,8 @@ import (
 // only one allowed to proceed (e.g. send a message); everyone else must skip.
 //
 // conflictColumns must form (a subset of) a unique index on the table, e.g.
-// "user_id", "credit_code" for alarms or "user_id", "url" for histories.
+// model.ColumnAlarmUserID, model.ColumnAlarmCreditCode for alarms or
+// model.ColumnHistoryUserID, model.ColumnHistoryURL for histories.
 func InsertIfAbsent(db *gorm.DB, value any, conflictColumns ...string) (bool, error) {
 	columns := make([]clause.Column, 0, len(conflictColumns))
 	for _, c := range conflictColumns {

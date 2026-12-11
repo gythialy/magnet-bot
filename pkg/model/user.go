@@ -4,6 +4,19 @@ import "time"
 
 const TableNameUser = "users"
 
+// Column names of the users table, for DAL queries that cannot use the struct
+// tags being compiled in. They must match the gorm tags below;
+// column_consistency_test.go checks every one against its tag.
+const (
+	ColumnUserUserID    = "user_id"
+	ColumnUserUpdatedAt = "updated_at"
+	ColumnUserRole      = "role"
+	ColumnUserEnabled   = "enabled"
+	ColumnUserRemark    = "remark"
+	ColumnUserFromEnv   = "from_env"
+	ColumnUserLastSeen  = "last_seen"
+)
+
 // Roles of an access-control row.
 //
 // The values are stable on the wire: the Mini App and the env parser both map
