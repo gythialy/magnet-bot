@@ -26,6 +26,10 @@ const (
 	// runs on a detached context so a cancelled caller does not leave the chat
 	// staring at a "please wait" message forever.
 	conversionFailureNoticeTimeout = 10 * time.Second
+
+	// conversionCleanupTimeout bounds post-delivery placeholder cleanup; it is
+	// long because deletes/edits must survive the upload retry window.
+	conversionCleanupTimeout = 30 * time.Second
 )
 
 // ErrDomainNotAllowed reports a notice URL outside the configured server. Both
@@ -113,7 +117,7 @@ func (c *BotContext) StartConversion(ctx context.Context, chatID int64, noticeUR
 	requestID, err := c.submitConversion(submitCtx, kind, request.Message, htmlContent, assets)
 	if err != nil {
 		c.Logger.Error().Stack().Err(err).Msg("submit conversion")
-		c.editConversionFailure(ctx, chatID, placeholder.ID, label)
+		_ = c.editConversionFailure(ctx, chatID, placeholder.ID, label, conversionFailureNoticeTimeout)
 		return "", fmt.Errorf("submit conversion: %w", err)
 	}
 
@@ -163,18 +167,21 @@ func conversionFormat(kind model.FileType) (extension, label string, ok bool) {
 // request carries a type the delivery switch does not know.
 var errUnsupportedWebhookType = errors.New("unsupported webhook conversion type")
 
-// editConversionFailure replaces the placeholder when Gotenberg rejects the
-// job. The edit is best effort: a failure here is logged and does not change
-// the error the caller already received.
-func (c *BotContext) editConversionFailure(ctx context.Context, chatID int64, messageID int, label string) {
-	editCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionFailureNoticeTimeout)
+// editConversionFailure replaces the placeholder with the shared failure
+// notice on a detached context bounded by timeout. It returns the edit error
+// so delivery cleanup can join it with a refused delete; the submission
+// caller ignores it, keeping that edit best effort.
+func (c *BotContext) editConversionFailure(ctx context.Context, chatID int64, messageID int, label string, timeout time.Duration) error {
+	editCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	if _, err := c.Bot.EditMessageText(editCtx, &bot.EditMessageTextParams{
+	_, err := c.Bot.EditMessageText(editCtx, &bot.EditMessageTextParams{
 		ChatID:    chatID,
 		MessageID: messageID,
 		Text:      fmt.Sprintf("Converting to %s failed. Please try again later.", label),
-	}); err != nil {
+	})
+	if err != nil {
 		c.Logger.Error().Stack().Err(err).Msg("edit conversion failure message")
 	}
+	return err
 }

@@ -3,6 +3,8 @@ package handler
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -17,16 +19,19 @@ const (
 	webhookMaxWorkers   = 10
 	// webhookDeliveryTimeout bounds how long a queued delivery waits for a
 	// free worker; beyond it the placeholder is edited instead of dropped.
-	webhookDeliveryTimeout = 30 * time.Second
+	webhookDeliveryTimeout  = 30 * time.Second
+	webhookStoreRetryWindow = 2 * time.Second
+	webhookStoreRetryStep   = 20 * time.Millisecond
 )
 
 type webhooker struct {
-	ctx *BotContext
-	sem chan struct{}
+	ctx             *BotContext
+	sem             chan struct{}
+	deliveryTimeout time.Duration
 }
 
 func newWebhooker(ctx *BotContext) *webhooker {
-	return &webhooker{ctx: ctx, sem: make(chan struct{}, webhookMaxWorkers)}
+	return &webhooker{ctx: ctx, sem: make(chan struct{}, webhookMaxWorkers), deliveryTimeout: webhookDeliveryTimeout}
 }
 
 // WebhookHandler receives the converted file of one conversion request. The
@@ -40,6 +45,14 @@ func (wh *webhooker) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	requestID := r.PathValue("id")
 	req, found := wh.ctx.Store.Get(requestID)
+	// The callback can race ahead of Store.Set in StartConversion. Blocking
+	// this handler for up to the retry window keeps that race from turning
+	// into a 404 that loses the converted file; the short wait is cheaper
+	// than asking Gotenberg to retry a delivery it considers complete.
+	for remaining := webhookStoreRetryWindow; !found && remaining > 0; remaining -= webhookStoreRetryStep {
+		time.Sleep(webhookStoreRetryStep)
+		req, found = wh.ctx.Store.Get(requestID)
+	}
 	if !found {
 		wh.ctx.Logger.Error().Str("requestId", requestID).Msg("Chat ID not found for request")
 		http.Error(w, "Chat ID not found", http.StatusNotFound)
@@ -62,20 +75,28 @@ func (wh *webhooker) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 	// Queue instead of dropping: a full pool is a busy machine, not a dead
 	// conversion, and the placeholder must not outlive a file that arrived.
-	timer := time.NewTimer(webhookDeliveryTimeout)
+	timer := time.NewTimer(wh.deliveryTimeout)
 	defer timer.Stop()
 	select {
 	case wh.sem <- struct{}{}:
 		defer func() { <-wh.sem }()
 	case <-timer.C:
-		wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("type", int(req.Type)).
-			Msg("webhook worker pool full, giving up delivery")
-		wh.editDeliveryFailure(req)
+		// The placeholder has not been touched yet, so try one delete before
+		// falling back to the failure edit.
+		if err := wh.deletePlaceholderOnce(req.ChatId, req.MessageId); err != nil {
+			if editErr := wh.editDeliveryFailure(req); editErr != nil {
+				wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("messageId", req.MessageId).Int("type", int(req.Type)).
+					Err(errors.Join(
+						fmt.Errorf("delete placeholder on pool timeout: %w", err),
+						fmt.Errorf("edit delivery failure on pool timeout: %w", editErr),
+					)).Msg("pool timeout cleanup failed")
+			}
+		}
 		return
 	}
 
 	ctx := wh.ctx.context()
-	deleted := wh.deletePlaceholder(ctx, req.ChatId, req.MessageId)
+	deleted := wh.deletePlaceholderOnce(req.ChatId, req.MessageId) == nil
 
 	// Telegram rejects reply_parameters carrying message_id 0, and a
 	// conversion started from the Mini App has no command message to answer.
@@ -114,57 +135,72 @@ func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 
 	if sendErr != nil {
 		wh.ctx.Logger.Error().Stack().Err(sendErr).Msg("send converted file")
-		wh.editDeliveryFailure(req)
+		_ = wh.editDeliveryFailure(req)
 		return
 	}
 
 	// A delete Telegram refused before the upload may only have been
 	// transient; retrying once the file is on its way keeps a successful
 	// conversion from leaving the "please wait" message behind.
-	if !deleted && !wh.deletePlaceholder(ctx, req.ChatId, req.MessageId) {
-		wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("messageId", req.MessageId).
-			Msg("delete placeholder message failed twice")
-		wh.editPlaceholderText(req.ChatId, req.MessageId, "Converted file sent above.")
+	if !deleted {
+		if err := wh.deletePlaceholder(req.ChatId, req.MessageId); err != nil {
+			wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("messageId", req.MessageId).Int("type", int(req.Type)).
+				Err(err).Msg("placeholder cleanup failed")
+		}
 	}
 }
 
 // editDeliveryFailure swaps the placeholder for the shared failure notice.
-func (wh *webhooker) editDeliveryFailure(req model.RequestInfo) {
+// It uses cleanupCtx so the edit gets the same detached 30s window as the
+// delivered-placeholder cleanup instead of the shorter submission-failure
+// window, while keeping the failure text defined in one place.
+func (wh *webhooker) editDeliveryFailure(req model.RequestInfo) error {
 	_, label, ok := conversionFormat(req.Type)
 	if !ok {
 		wh.ctx.Logger.Error().Int("type", int(req.Type)).Msg("edit delivery failure for unknown type")
 		label = ""
 	}
-	wh.ctx.editConversionFailure(wh.ctx.context(), req.ChatId, req.MessageId, label)
+	return wh.ctx.editConversionFailure(wh.ctx.context(), req.ChatId, req.MessageId, label, conversionCleanupTimeout)
+}
+
+// cleanupCtx detaches cleanup from cancellation and gives it the long
+// post-delivery window; it is the shared parent for deletes and fallback edits.
+func (wh *webhooker) cleanupCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(wh.ctx.context()), conversionCleanupTimeout)
+}
+
+// deletePlaceholder retries one delete, then edits the placeholder as a
+// fallback. It returns the joined failure when both paths are refused.
+func (wh *webhooker) deletePlaceholder(chatID int64, messageID int) error {
+	if err := wh.deletePlaceholderOnce(chatID, messageID); err != nil {
+		if editErr := wh.editPlaceholderText(chatID, messageID, "Converted file sent above."); editErr != nil {
+			return errors.Join(err, editErr)
+		}
+	}
+	return nil
 }
 
 // editPlaceholderText is the last resort when a delivered placeholder cannot
 // be deleted: a short note beats the stale "please wait" text.
-func (wh *webhooker) editPlaceholderText(chatID int64, messageID int, text string) {
-	editCtx, cancel := context.WithTimeout(context.WithoutCancel(wh.ctx.context()), conversionFailureNoticeTimeout)
+func (wh *webhooker) editPlaceholderText(chatID int64, messageID int, text string) error {
+	editCtx, cancel := wh.cleanupCtx()
 	defer cancel()
 
-	if _, err := wh.ctx.Bot.EditMessageText(editCtx, &bot.EditMessageTextParams{
+	_, err := wh.ctx.Bot.EditMessageText(editCtx, &bot.EditMessageTextParams{
 		ChatID:    chatID,
 		MessageID: messageID,
 		Text:      text,
-	}); err != nil {
-		wh.ctx.Logger.Error().Stack().Err(err).Msg("edit delivered placeholder")
-	}
+	})
+	return err
 }
 
-// deletePlaceholder removes the placeholder on a detached context so a
-// cancelled caller cannot swallow the cleanup.
-func (wh *webhooker) deletePlaceholder(ctx context.Context, chatID int64, messageID int) bool {
-	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversionFailureNoticeTimeout)
+func (wh *webhooker) deletePlaceholderOnce(chatID int64, messageID int) error {
+	deleteCtx, cancel := wh.cleanupCtx()
 	defer cancel()
 
-	if _, err := wh.ctx.Bot.DeleteMessage(deleteCtx, &bot.DeleteMessageParams{
+	_, err := wh.ctx.Bot.DeleteMessage(deleteCtx, &bot.DeleteMessageParams{
 		ChatID:    chatID,
 		MessageID: messageID,
-	}); err != nil {
-		wh.ctx.Logger.Error().Stack().Err(err).Msg("delete placeholder message")
-		return false
-	}
-	return true
+	})
+	return err
 }

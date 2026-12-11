@@ -177,6 +177,9 @@ func TestWebhookDeliverPersistentDeleteFailureEditsPlaceholder(t *testing.T) {
 	if got := edits[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
 		t.Fatalf("fallback edit message_id = %q, want %d", got, testConversionMessageID)
 	}
+	if got := edits[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+		t.Fatalf("fallback edit chat_id = %q, want %d", got, testConversionChatID)
+	}
 }
 
 // TestWebhookDeliverSendFailureEditsPlaceholder proves a rejected upload swaps
@@ -213,6 +216,87 @@ func TestWebhookDeliverSendFailureEditsPlaceholder(t *testing.T) {
 	}
 }
 
+// TestWebhookDeliverDeleteAndEditFailureDoesNotPanic proves the last-resort
+// joined-error log path is reached when Telegram refuses both deletes and
+// the fallback edit.
+func TestWebhookDeliverDeleteAndEditFailureDoesNotPanic(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failForMethod("deleteMessage")
+	telegram.failForMethod("editMessageText")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) < 2 {
+		t.Fatalf("deleteMessage calls = %d, want at least 2", len(deletes))
+	}
+	if edits := telegram.ofMethod("editMessageText"); len(edits) != 1 {
+		t.Fatalf("editMessageText calls = %d, want 1 fallback attempt", len(edits))
+	}
+}
+
+// TestWebhookHandlerStoreMissRetriesUntilSet proves a callback racing ahead
+// of Store.Set is waited out briefly instead of being answered 404.
+func TestWebhookHandlerStoreMissRetriesUntilSet(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	botContext.Config.PDF = &config.PDFServiceConfig{}
+	webhooker := newWebhooker(botContext)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /pdf/{id}", webhooker.WebhookHandler)
+
+	const requestID = "race-before-set"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/pdf/"+requestID, strings.NewReader("converted-bytes"))
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("webhook status = %d, want %d", rec.Code, http.StatusOK)
+		}
+	}()
+
+	// The handler polls the store, so a Set inside the retry window is seen.
+	time.Sleep(100 * time.Millisecond)
+	botContext.Store.Set(requestID, model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, time.Minute)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook handler did not return after the store was populated")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if sent := telegram.ofMethod("sendPhoto"); len(sent) == 1 {
+			if got := sent[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+				t.Fatalf("sendPhoto chat_id = %q, want %d", got, testConversionChatID)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("deliver did not send after the store miss retry")
+}
+
 // TestWebhookDeliverWaitsForWorker proves a full pool queues the delivery
 // instead of dropping it: once a slot frees up the file is still sent.
 func TestWebhookDeliverWaitsForWorker(t *testing.T) {
@@ -245,6 +329,116 @@ func TestWebhookDeliverWaitsForWorker(t *testing.T) {
 	}
 	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) == 0 {
 		t.Fatal("deleteMessage calls = 0, want the queued delivery to clean up")
+	}
+}
+
+// TestWebhookDeliverPoolTimeoutDeletesPlaceholder proves a delivery that
+// waited out a full pool still removes the placeholder when the first delete
+// succeeds: there is no converted file to announce, so no edit follows.
+func TestWebhookDeliverPoolTimeoutDeletesPlaceholder(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+	webhooker.deliveryTimeout = time.Millisecond
+
+	for range webhookMaxWorkers {
+		webhooker.sem <- struct{}{}
+	}
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.pdf",
+		Type:           model.PDF,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	deletes := telegram.ofMethod("deleteMessage")
+	if len(deletes) != 1 {
+		t.Fatalf("deleteMessage calls = %d, want 1 on pool timeout", len(deletes))
+	}
+	if got := deletes[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+		t.Errorf("delete chat_id = %q, want %d", got, testConversionChatID)
+	}
+	if got := deletes[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
+		t.Errorf("delete message_id = %q, want %d", got, testConversionMessageID)
+	}
+	if edits := telegram.ofMethod("editMessageText"); len(edits) != 0 {
+		t.Fatalf("editMessageText calls = %d, want 0 when the timeout delete succeeds", len(edits))
+	}
+}
+
+// TestWebhookDeliverPoolTimeoutDeleteFailureEditsPlaceholder proves the
+// timeout path falls back to the failure notice when its delete is refused.
+func TestWebhookDeliverPoolTimeoutDeleteFailureEditsPlaceholder(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failForMethod("deleteMessage")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+	webhooker.deliveryTimeout = time.Millisecond
+
+	for range webhookMaxWorkers {
+		webhooker.sem <- struct{}{}
+	}
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) != 1 {
+		t.Fatalf("deleteMessage calls = %d, want 1 on pool timeout", len(deletes))
+	}
+	edits := telegram.ofMethod("editMessageText")
+	if len(edits) != 1 {
+		t.Fatalf("editMessageText calls = %d, want 1 failure notice", len(edits))
+	}
+	const wantText = "Converting to IMG failed. Please try again later."
+	if got := edits[0].form.Get("text"); got != wantText {
+		t.Fatalf("failure text = %q, want %q", got, wantText)
+	}
+	if got := edits[0].form.Get("message_id"); got != fmt.Sprint(testConversionMessageID) {
+		t.Fatalf("failure edit message_id = %q, want %d", got, testConversionMessageID)
+	}
+	if got := edits[0].form.Get("chat_id"); got != fmt.Sprint(testConversionChatID) {
+		t.Fatalf("failure edit chat_id = %q, want %d", got, testConversionChatID)
+	}
+}
+
+// TestWebhookDeliverDeleteAndEditFailureDoesNotPanicAfterPoolTimeout proves
+// the timeout path joins a refused delete and a refused failure edit in its
+// log instead of panicking.
+func TestWebhookDeliverTimeoutDeleteAndEditFailureDoesNotPanic(t *testing.T) {
+	telegram := newFakeTelegram(t)
+	telegram.failForMethod("deleteMessage")
+	telegram.failForMethod("editMessageText")
+	gotenberg := newFakeGotenberg(t)
+	botContext := newConversionTestContext(t, "notices.example.com", telegram.server.URL, gotenberg.server.URL)
+	webhooker := newWebhooker(botContext)
+	webhooker.deliveryTimeout = time.Millisecond
+
+	for range webhookMaxWorkers {
+		webhooker.sem <- struct{}{}
+	}
+	webhooker.deliver(model.RequestInfo{
+		ChatId:         testConversionChatID,
+		MessageId:      testConversionMessageID,
+		Message:        "https://notice.example/42",
+		FileName:       "notice.png",
+		Type:           model.IMG,
+		ReplyMessageId: testConversionReplyID,
+	}, []byte("converted-bytes"))
+
+	if deletes := telegram.ofMethod("deleteMessage"); len(deletes) != 1 {
+		t.Fatalf("deleteMessage calls = %d, want 1 on pool timeout", len(deletes))
+	}
+	if edits := telegram.ofMethod("editMessageText"); len(edits) != 1 {
+		t.Fatalf("editMessageText calls = %d, want 1 failure edit attempt", len(edits))
 	}
 }
 
