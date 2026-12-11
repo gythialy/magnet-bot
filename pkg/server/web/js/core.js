@@ -169,6 +169,16 @@
     return (lighter + 0.05) / (darker + 0.05);
   }
 
+  // The soft tint has to follow the same accent the text uses; a fixed blue
+  // would leave a client-chosen hue beside a differently coloured focus ring.
+  function softAccent(accent, isDark) {
+    var rgb = parseHex(accent);
+    if (!rgb) {
+      return "";
+    }
+    return "rgba(" + rgb.r + ", " + rgb.g + ", " + rgb.b + ", " + (isDark ? 0.18 : 0.12) + ")";
+  }
+
   function readableAccent(accent, background) {
     var fg = parseHex(accent);
     var bg = parseHex(background) || { r: 255, g: 255, b: 255 };
@@ -260,6 +270,7 @@
     var accent = readableAccent(accentSource, background);
     if (accent) {
       root.style.setProperty("--app-accent-text", accent);
+      root.style.setProperty("--accent-soft", softAccent(accent, isDark));
     }
 
     root.setAttribute("data-theme", isDark ? "dark" : "light");
@@ -834,6 +845,123 @@
     };
   }
 
+  // Everything a sheet's keyboard path can reach. Hidden nodes are filtered out
+  // afterwards: a hidden button matches the selector but cannot take focus.
+  var FOCUSABLE =
+    "a[href], button:not([disabled]), input:not([disabled]), " +
+    "select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+  /**
+   * Keeps Tab inside an open sheet. The page behind the scrim is still
+   * focusable, so the cycle has to close on the sheet's own first/last control.
+   * Views call this from their keydown handler when the key is Tab.
+   */
+  function trapFocus(container, event) {
+    if (!container || !event) {
+      return;
+    }
+    var nodes = container.querySelectorAll(FOCUSABLE);
+    var visible = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getClientRects().length > 0) {
+        visible.push(nodes[i]);
+      }
+    }
+    if (visible.length === 0) {
+      return;
+    }
+    var first = visible[0];
+    var last = visible[visible.length - 1];
+    var active = document.activeElement;
+    if (!container.contains(active)) {
+      event.preventDefault();
+      first.focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  // Nodes marked for the open sheet, with the values to put back on close.
+  var inertMarks = [];
+
+  function markInert(node) {
+    var mark = {
+      node: node,
+      inert: typeof node.inert === "boolean" ? node.inert : null,
+      aria: node.hasAttribute("aria-hidden") ? node.getAttribute("aria-hidden") : null,
+    };
+    if (mark.inert !== null) {
+      node.inert = true;
+    } else {
+      // Older webviews have no inert; hiding the same subtree from the
+      // accessibility tree is the closest equivalent.
+      node.setAttribute("aria-hidden", "true");
+    }
+    inertMarks.push(mark);
+  }
+
+  function clearInert() {
+    for (var i = inertMarks.length - 1; i >= 0; i--) {
+      var mark = inertMarks[i];
+      if (mark.inert !== null) {
+        mark.node.inert = mark.inert;
+      } else if (mark.aria === null) {
+        mark.node.removeAttribute("aria-hidden");
+      } else {
+        mark.node.setAttribute("aria-hidden", mark.aria);
+      }
+    }
+    inertMarks = [];
+  }
+
+  /**
+   * Makes the page behind an open sheet unreachable, and restores it on close.
+   * A sheet rendered inside the shell (the notice and record details) cannot
+   * inert its own ancestor, so every sibling along the path to it is marked
+   * instead; a sheet appended to <body> simply inerts #app-shell.
+   */
+  function setBackgroundInert(active, sheetEl) {
+    clearInert();
+    if (!active) {
+      return;
+    }
+    var shell = byId("app-shell");
+    if (!shell) {
+      return;
+    }
+
+    if (!sheetEl || !shell.contains(sheetEl)) {
+      markInert(shell);
+      return;
+    }
+
+    var node = sheetEl;
+    while (node && node !== shell) {
+      var parent = node.parentNode;
+      if (!parent) {
+        break;
+      }
+      for (var i = 0; i < parent.children.length; i++) {
+        var sibling = parent.children[i];
+        if (sibling === node) {
+          continue;
+        }
+        // The scrim stays clickable: tapping outside the sheet is the close gesture.
+        if (sibling.classList && sibling.classList.contains("scrim")) {
+          continue;
+        }
+        markInert(sibling);
+      }
+      node = parent;
+    }
+  }
+
   /* Transport ------------------------------------------------------------ */
 
   function requestError(response, message, code) {
@@ -1093,6 +1221,8 @@
     icon: icon,
     escapeHTML: escapeHTML,
     debounce: debounce,
+    trapFocus: trapFocus,
+    setBackgroundInert: setBackgroundInert,
     request: request,
     me: me,
     identity: identity,

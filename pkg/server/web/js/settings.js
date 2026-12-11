@@ -89,7 +89,7 @@
     '<span class="row-meta" data-slot="ident-role"></span>' +
     "</div>" +
     "</div>" +
-    '<div class="row">' +
+    '<div class="row" data-role="access">' +
     '<div class="row-main">' +
     '<span class="row-lead" data-i18n="set.accessState">' +
     staticText("set.accessState") +
@@ -151,9 +151,6 @@
     esc(t("aria.reduceMotion")) +
     '" /><span class="switch-track"></span></label>' +
     "</div>" +
-    '<p class="group-note" data-i18n="set.deviceNote">' +
-    staticText("set.deviceNote") +
-    "</p>" +
     "</section>" +
     // About — which build this is and how to reach the bot; deployment detail
     // lives in the administrator console, not here.
@@ -283,6 +280,9 @@
 
   function renderAdminEntry() {
     els.adminRow.hidden = !isAdmin();
+    // Access is an administrator fact: a regular user cannot act on it, and
+    // the console shows it in full for those who can.
+    els.accessRow.hidden = !isAdmin();
   }
 
   function renderAll() {
@@ -312,6 +312,7 @@
     }
     var last = sheet.lastFocus;
     sheet = null;
+    core.setBackgroundInert(false);
     if (last && typeof last.focus === "function") {
       last.focus();
     }
@@ -340,7 +341,7 @@
     sheet.options.forEach(function (option) {
       var on = option.value === sheet.current;
       option.button.classList.toggle("is-on", on);
-      option.button.setAttribute("aria-pressed", on ? "true" : "false");
+      option.button.setAttribute("aria-checked", on ? "true" : "false");
     });
   }
 
@@ -364,7 +365,8 @@
       '<button type="button" class="icon-btn" data-role="close">' +
       core.icon("close") +
       "</button></div>" +
-      '<div class="sheet-body" data-role="body"></div>';
+      '<div class="sheet-body" data-role="body" role="radiogroup"' +
+      ' aria-labelledby="settings-sheet-title"></div>';
 
     sheet = {
       el: el,
@@ -385,6 +387,8 @@
       var button = document.createElement("button");
       button.type = "button";
       button.className = "choice";
+      button.setAttribute("role", "radio");
+      button.setAttribute("aria-checked", "false");
       button.setAttribute("data-value", spec.value);
 
       var text = document.createElement("span");
@@ -423,6 +427,7 @@
     })[0];
     var focusTarget = current ? current.button : sheet.close;
     focusTarget.focus();
+    core.setBackgroundInert(true, el);
   }
 
   function pickLanguage(value) {
@@ -477,6 +482,10 @@
       return;
     }
     var key = event.key || "";
+    if (key === "Tab") {
+      core.trapFocus(sheet.el, event);
+      return;
+    }
     if (key === "Escape" || key === "Esc") {
       event.preventDefault();
       closeSheet();
@@ -536,6 +545,7 @@
       aboutVersion: section.querySelector('[data-slot="about-version"]'),
       help: section.querySelector('[data-role="help"]'),
       adminRow: section.querySelector('[data-role="admin"]'),
+      accessRow: section.querySelector('[data-role="access"]'),
     };
   }
 
@@ -559,6 +569,9 @@
     });
 
     document.addEventListener("keydown", onKeydown);
+    // The sheet is appended to <body>, so a route change must close it or it
+    // would float over the next page with the shell still inert.
+    global.addEventListener("hashchange", closeSheet);
   }
 
   function onLang() {

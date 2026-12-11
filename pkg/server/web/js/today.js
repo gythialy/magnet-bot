@@ -45,8 +45,6 @@
   var RANGES = ["today", "7d", "all"];
   var PAGE_LIMIT = 20;
   var SEARCH_DEBOUNCE_MS = 300;
-  // How long a row that arrived on refresh keeps its tint.
-  var FRESH_HIGHLIGHT_MS = 1200;
   var STORAGE_SEEN = "magnet.today.seenAt";
 
   // Project codes. The first pattern is the bot's own codeRegx from
@@ -85,13 +83,12 @@
   var refs = null;
   // The document-level Esc listener is installed once, not once per mount.
   var escapeWired = false;
+  var leaveWired = false;
 
   var state = {
     range: "today",
     q: "",
     searching: false,
-    // Keys of the rows that arrived after this column had already rendered.
-    fresh: null,
     items: [],
     // Dedupe keys of everything already in items; offset paging over a live
     // table can repeat a row when new notices land between two pages.
@@ -102,6 +99,7 @@
     lastSeenAt: readSeenAt(),
     loading: false,
     loaded: false,
+    everLoaded: false,
     failed: false,
     errorStatus: 0,
     detailIndex: -1,
@@ -262,7 +260,12 @@
     }
   }
 
-  function rememberSeen() {
+  // Called only when Today is left (route change, pagehide) or the reader taps
+  // the badge: staying on the page must keep the marks that explain "N new".
+  function markSeen(quiet) {
+    if (!state.loaded && state.items.length === 0) {
+      return;
+    }
     var newest = Date.now();
     for (var i = 0; i < state.items.length; i++) {
       if (state.items[i].at > newest) {
@@ -271,6 +274,63 @@
     }
     state.lastSeenAt = newest;
     storeSeenAt(newest);
+    for (var j = 0; j < state.items.length; j++) {
+      state.items[j].unseen = false;
+    }
+    // Leaving the page or the route has nothing left to repaint.
+    if (refs && !quiet) {
+      renderHead();
+      renderList();
+    }
+  }
+
+  function pad2(number) {
+    return number < 10 ? "0" + number : String(number);
+  }
+
+  function localDayKey(at) {
+    var date = new Date(at);
+    return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate());
+  }
+
+  function sameDay(a, b) {
+    return (
+      a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate()
+    );
+  }
+
+  function dayLabel(at) {
+    var date = new Date(at);
+    var now = new Date();
+    if (sameDay(date, now)) {
+      return t("today.dayToday");
+    }
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (sameDay(date, yesterday)) {
+      return t("today.dayYesterday");
+    }
+    return pad2(date.getMonth() + 1) + "-" + pad2(date.getDate());
+  }
+
+  // Server order is kept inside a group; groups appear in the order their day
+  // first shows up, so one local date never draws two bands.
+  function groupByDay(items) {
+    var groups = [];
+    var index = Object.create(null);
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var key = item.at ? localDayKey(item.at) : "unknown";
+      var slot = index[key];
+      if (slot === undefined) {
+        slot = groups.length;
+        index[key] = slot;
+        groups.push({ key: key, at: item.at, entries: [] });
+      }
+      groups[slot].entries.push({ item: item, index: i });
+    }
+    return groups;
   }
 
   /* Template ------------------------------------------------------------- */
@@ -280,9 +340,7 @@
     if (item.unseen) {
       parts.push('<span class="mark" aria-hidden="true"></span>');
     }
-    parts.push(
-      '<span class="num" data-meta="time">' + escape(dateTime(item.updatedAt)) + "</span>"
-    );
+    parts.push('<span class="num" data-meta="time">' + escape(time(item.updatedAt)) + "</span>");
     if (item.code) {
       parts.push('<span class="sep" aria-hidden="true">\u00b7</span>');
       parts.push('<span class="num" data-meta="code">' + escape(item.code) + "</span>");
@@ -323,13 +381,11 @@
         app.icon("tender") +
         "</span>"
       : "";
-    var fresh = state.fresh && state.fresh[itemKey(item)] ? " is-fresh" : "";
-
     // One action per row. Converting to PDF or PNG is rare next to opening the
     // notice, and the sheet already offers it, so the list keeps the right edge
     // for the action readers actually take.
     return (
-      '<article class="entry is-link' + fresh + '" data-index="' + index + '">' +
+      '<article class="entry is-link" data-index="' + index + '">' +
       '<button type="button" class="entry-body" data-action="detail" data-index="' + index + '"' +
       ' aria-haspopup="dialog">' +
       '<span class="entry-lead">' + flag +
@@ -342,12 +398,47 @@
     );
   }
 
+  function bandContentHTML(key, at, count, stars) {
+    var label = key === "unknown" ? "\u2014" : dayLabel(at);
+    return (
+      '<span class="day-band-label">' + escape(label) + "</span>" +
+      '<span class="day-band-sep" aria-hidden="true">\u00b7</span>' +
+      '<span class="day-band-count">' + escape(t("today.dayCount", { n: count })) + "</span>" +
+      (stars > 0
+        ? '<span class="day-band-stars num">' +
+          escape(t("today.dayStars", { n: num(stars) })) +
+          "</span>"
+        : "")
+    );
+  }
+
+  function bandHTML(key, at, count, stars) {
+    return (
+      '<div class="day-band" data-day="' + escape(key) + '" data-at="' + (at || 0) + '"' +
+      ' data-count="' + count + '" data-stars="' + stars + '">' +
+      bandContentHTML(key, at, count, stars) +
+      "</div>"
+    );
+  }
+
+  function dayBandHTML(group) {
+    var stars = 0;
+    for (var i = 0; i < group.entries.length; i++) {
+      if (group.entries[i].item.hasTenderCode) {
+        stars++;
+      }
+    }
+    return bandHTML(group.key, group.at, group.entries.length, stars);
+  }
+
   var TEMPLATE =
     '<div class="screen" data-role="screen">' +
     app.pageHeadHTML({
       titleKey: "today.title",
       hideCount: true,
-      lead: '<span class="head-new num" data-slot="new-count" hidden></span>',
+      lead:
+        '<button type="button" class="head-new num" data-slot="new-count" data-action="mark-seen"' +
+        ' aria-label="' + escape(t("today.markSeen")) + '" hidden></button>',
       right:
         '<span class="page-time num" data-slot="updated"></span>' +
         '<button type="button" class="icon-btn" data-role="search-toggle"' +
@@ -373,7 +464,7 @@
         "</div>",
     }) +
     '<div class="range-band">' +
-    '<div class="segmented is-compact" role="group" data-i18n-aria="aria.dateRange"' +
+    '<div class="segmented is-compact" role="radiogroup" data-i18n-aria="aria.dateRange"' +
     ' aria-label="' + escape(t("aria.dateRange")) + '">' +
     rangeButton("today", true) +
     rangeButton("7d", false) +
@@ -404,6 +495,8 @@
     '<span data-slot="error-msg"></span>' +
     '<span class="sub" data-slot="error-sub" hidden></span>' +
     "</div>" +
+    '<button type="button" class="btn-ghost btn-sm" data-action="clear-search" hidden' +
+    ' data-i18n="common.clearSearch">' + escape(t("common.clearSearch")) + "</button>" +
     '<button type="button" class="btn-ghost btn-sm" data-action="retry"' +
     ' data-i18n="common.retry">' + escape(t("common.retry")) + "</button>" +
     "</div>" +
@@ -472,8 +565,8 @@
   function rangeButton(range, active) {
     var key = "today.range." + range;
     return (
-      '<button type="button" data-action="range" data-range="' + range + '"' +
-      (active ? ' class="is-active" aria-pressed="true"' : ' aria-pressed="false"') +
+      '<button type="button" role="radio" data-action="range" data-range="' + range + '"' +
+      (active ? ' class="is-active" aria-checked="true"' : ' aria-checked="false"') +
       ' data-i18n="' + key + '">' + escape(t(key)) + "</button>"
     );
   }
@@ -499,11 +592,13 @@
       offline: section.querySelector('[data-slot="offline"]'),
       emptyNote: section.querySelector('[data-slot="empty-note"]'),
       emptyActions: section.querySelector('[data-slot="empty-actions"]'),
+      emptyRange: section.querySelector('[data-action="empty-range"]'),
       fields: section.querySelector('[data-slot="detail-fields"]'),
       loading: section.querySelector('[data-slot="loading"]'),
       error: section.querySelector('[data-slot="error"]'),
       errorMsg: section.querySelector('[data-slot="error-msg"]'),
       errorSub: section.querySelector('[data-slot="error-sub"]'),
+      errorClear: section.querySelector('[data-action="clear-search"]'),
       empty: section.querySelector('[data-slot="empty"]'),
       emptyTitle: section.querySelector('[data-slot="empty-title"]'),
       list: section.querySelector('[data-slot="list"]'),
@@ -549,6 +644,13 @@
       document.addEventListener("keydown", onKeydown);
       escapeWired = true;
     }
+    if (!leaveWired) {
+      global.addEventListener("hashchange", onRouteChange);
+      global.addEventListener("pagehide", function () {
+        markSeen(true);
+      });
+      leaveWired = true;
+    }
 
     syncSearchValue();
     syncRangeButtons();
@@ -563,14 +665,15 @@
       return;
     }
     var html = "";
-    for (var i = 0; i < state.items.length; i++) {
-      html += entryHTML(state.items[i], i);
+    var groups = groupByDay(state.items);
+    for (var g = 0; g < groups.length; g++) {
+      html += dayBandHTML(groups[g]);
+      for (var i = 0; i < groups[g].entries.length; i++) {
+        html += entryHTML(groups[g].entries[i].item, groups[g].entries[i].index);
+      }
     }
     refs.list.innerHTML = html;
     syncActionButtons();
-    if (state.fresh) {
-      clearFreshLater();
-    }
   }
 
   function renderHead() {
@@ -598,10 +701,18 @@
       }
     }
     if (unread > 0) {
-      var capped = unread === state.items.length && state.total > state.items.length;
+      // Another page means the count can only be a floor, whatever the mix of
+      // seen and unseen rows on this one.
+      var capped = state.nextOffset !== null;
       refs.newCount.textContent = t(capped ? "today.newCountMore" : "today.newCount", {
         n: num(unread),
       });
+      // The visible count is the useful half of the name; the label adds what
+      // tapping it does.
+      refs.newCount.setAttribute(
+        "aria-label",
+        refs.newCount.textContent + " \u00b7 " + t("today.markSeen")
+      );
       refs.newCount.hidden = false;
     } else {
       refs.newCount.textContent = "";
@@ -614,7 +725,9 @@
       return;
     }
 
-    var firstLoad = state.loading && state.items.length === 0;
+    // The skeleton is for the session's first load only; later queries keep the
+    // previous answer on screen (dimmed) instead of blanking the column.
+    var firstLoad = state.loading && !state.everLoaded && state.items.length === 0;
     var empty = !state.loading && !state.failed && state.loaded && state.items.length === 0;
 
     refs.loading.hidden = !firstLoad;
@@ -642,20 +755,29 @@
         : "";
     refs.errorSub.textContent = sub;
     refs.errorSub.hidden = !sub;
+    // A failed search keeps the query in the field; clearing it is the other
+    // way out besides retrying the same request.
+    refs.errorClear.hidden = !state.q;
   }
 
   function renderEmpty() {
-    var key = state.q
-      ? "today.emptyMatch"
-      : RANGE_EMPTY_KEYS[state.range] || "today.empty";
-    refs.emptyTitle.textContent = state.q ? t(key, { q: state.q }) : t(key);
-
-    // A search that found nothing has no action worth offering; an empty day
-    // does, and an empty state without an exit is just a dead end.
     var searching = Boolean(state.q);
-    refs.emptyNote.textContent = searching ? "" : t("today.emptyNote");
-    refs.emptyNote.hidden = searching;
-    refs.emptyActions.hidden = searching;
+    var noneAtAll = !searching && state.total === 0;
+    var key = searching
+      ? "today.emptyMatch"
+      : noneAtAll
+        ? "today.emptyNone"
+        : RANGE_EMPTY_KEYS[state.range] || "today.empty";
+    refs.emptyTitle.textContent = searching ? t(key, { q: state.q }) : t(key);
+
+    // An empty state without an exit is a dead end, so the watchlist action
+    // stays even when a search found nothing.
+    refs.emptyNote.textContent = searching || noneAtAll ? "" : t("today.emptyNote");
+    refs.emptyNote.hidden = searching || noneAtAll;
+    // The 7-day shortcut only makes sense from the one-day range; the
+    // watchlist entry is the one action that always applies.
+    refs.emptyActions.hidden = false;
+    refs.emptyRange.hidden = searching || state.range !== "today";
   }
 
   function renderMore() {
@@ -667,7 +789,12 @@
     refs.more.hidden = !hasMore;
     refs.moreButton.disabled = state.loading;
     refs.moreButton.setAttribute("aria-busy", state.loading ? "true" : "false");
-    refs.moreButton.textContent = state.loading ? t("common.loading") : t("today.loadMore");
+    var remaining = Math.max(0, state.total - state.items.length);
+    refs.moreButton.textContent = state.loading
+      ? t("common.loading")
+      : remaining > 0
+        ? t("common.loadMoreLeft", { n: num(remaining) })
+        : t("today.loadMore");
   }
 
   function renderAll() {
@@ -702,7 +829,7 @@
     Array.prototype.forEach.call(refs.rangeButtons, function (button) {
       var active = button.getAttribute("data-range") === state.range;
       button.classList.toggle("is-active", active);
-      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.setAttribute("aria-checked", active ? "true" : "false");
     });
   }
 
@@ -722,24 +849,6 @@
     }
 
     if (!append) {
-      // Rows that were not on screen before are "new since the last look". Only
-      // a refresh of an already rendered column gets the tint; a first load has
-      // nothing to compare against.
-      var previous = Object.create(null);
-      if (state.loaded) {
-        for (var k = 0; k < state.items.length; k++) {
-          previous[itemKey(state.items[k])] = true;
-        }
-      }
-      state.fresh = null;
-      if (state.loaded) {
-        for (var n = 0; n < incoming.length; n++) {
-          if (!previous[itemKey(incoming[n])] && incoming[n].unseen) {
-            state.fresh = state.fresh || Object.create(null);
-            state.fresh[itemKey(incoming[n])] = true;
-          }
-        }
-      }
       state.items = [];
       state.seen = Object.create(null);
       markUnseen(incoming);
@@ -747,6 +856,7 @@
     mergeItems(incoming);
 
     state.loaded = true;
+    state.everLoaded = true;
     state.failed = false;
     state.errorStatus = 0;
 
@@ -764,9 +874,18 @@
     } else {
       state.nextOffset = null;
     }
+  }
 
-    if (!append) {
-      rememberSeen();
+  // A search keeps the rows it is replacing on screen; aria-busy is what says
+  // they are the old answer, and the CSS dims them until the new page lands.
+  function setListBusy(busy) {
+    if (!refs) {
+      return;
+    }
+    if (busy) {
+      refs.list.setAttribute("aria-busy", "true");
+    } else {
+      refs.list.removeAttribute("aria-busy");
     }
   }
 
@@ -786,6 +905,9 @@
     state.loading = true;
     state.failed = false;
     state.errorStatus = 0;
+    if (!append && state.items.length > 0) {
+      setListBusy(true);
+    }
     renderStates();
     renderMore();
 
@@ -801,6 +923,7 @@
           return;
         }
         state.loading = false;
+        setListBusy(false);
         applyPage(payload, append, offset);
         renderAll();
       })
@@ -809,6 +932,9 @@
           return;
         }
         state.loading = false;
+        if (!append) {
+          setListBusy(false);
+        }
 
         if (append) {
           // Keep the rows already on screen and let the user retry the page
@@ -831,13 +957,16 @@
       return Promise.resolve();
     }
 
-    // Clear first: rows from the previous filter would claim to belong to the
-    // range or query that is loading now.
-    state.items = [];
-    state.seen = Object.create(null);
+    // Keep the rows already on screen while the new query runs; only a cold
+    // list has nothing to keep and may show the skeleton.
+    var keep = state.items.length > 0;
+    if (!keep) {
+      state.items = [];
+      state.seen = Object.create(null);
+      state.total = 0;
+      state.loaded = false;
+    }
     state.nextOffset = null;
-    state.total = 0;
-    state.loaded = false;
     state.failed = false;
     state.errorStatus = 0;
 
@@ -845,7 +974,9 @@
     // body), so the session cache starts empty with the list.
     contentCache = Object.create(null);
     closeDetail();
-    renderList();
+    if (!keep) {
+      renderList();
+    }
     renderStates();
     renderMore();
     renderHead();
@@ -917,6 +1048,21 @@
     syncSearchClear();
     refs.search.focus();
     applySearch();
+  }
+
+  // The error bar's second exit: drop the query even when the field and the
+  // failed request no longer agree, and retry the unfiltered list.
+  function clearSearchFromError() {
+    if (!refs) {
+      return;
+    }
+    state.q = "";
+    syncSearchValue();
+    syncSearchClear();
+    reload();
+    if (state.searching) {
+      refs.search.focus();
+    }
   }
 
   function syncSearchClear() {
@@ -1032,29 +1178,6 @@
     );
   }
 
-  /* Fresh rows ----------------------------------------------------------- */
-
-  var freshTimer = null;
-
-  function clearFreshLater() {
-    if (!refs) {
-      return;
-    }
-    if (freshTimer) {
-      global.clearTimeout(freshTimer);
-    }
-    // One fade, then the tint is gone: a row that keeps glowing is a status,
-    // and the status belongs to the header badge.
-    freshTimer = global.setTimeout(function () {
-      freshTimer = null;
-      var rows = refs.list.querySelectorAll(".entry.is-fresh");
-      for (var i = 0; i < rows.length; i++) {
-        rows[i].classList.remove("is-fresh");
-      }
-      state.fresh = null;
-    }, FRESH_HIGHLIGHT_MS);
-  }
-
   /* Search and range ----------------------------------------------------- */
 
   function applySearch() {
@@ -1111,6 +1234,7 @@
     if (typeof refs.detailClose.focus === "function") {
       refs.detailClose.focus();
     }
+    app.setBackgroundInert(true, refs.detail);
 
     // A notice without a URL has nothing to open, so the sheet stays a summary
     // instead of offering actions that can only fail.
@@ -1142,6 +1266,7 @@
     state.contentStatus = "idle";
     refs.detail.hidden = true;
     refs.scrim.hidden = true;
+    app.setBackgroundInert(false);
 
     if (returnTo && typeof returnTo.focus === "function") {
       try {
@@ -1397,6 +1522,18 @@
 
   /* Events --------------------------------------------------------------- */
 
+  function onRouteChange() {
+    var route = String(global.location.hash || "")
+      .replace(/^#\/?/, "")
+      .replace(/\/+$/, "");
+    if (route !== VIEW) {
+      markSeen(true);
+      // The sheet lives inside this view; leaving with it open would keep the
+      // rest of the shell inert after the section is hidden.
+      closeDetail();
+    }
+  }
+
   // Walks up to the nearest element carrying `attribute`, stopping at the view
   // root so a stray attribute elsewhere in the shell is never honoured.
   function closest(node, attribute) {
@@ -1422,6 +1559,14 @@
 
     var name = action.getAttribute("data-action");
 
+    if (name === "mark-seen") {
+      markSeen();
+      return;
+    }
+    if (name === "clear-search") {
+      clearSearchFromError();
+      return;
+    }
     if (name === "range") {
       setRange(action.getAttribute("data-range"));
       return;
@@ -1500,46 +1645,10 @@
     }
   }
 
-  // Everything inside the sheet a keyboard can reach. Hidden nodes are filtered
-  // out afterwards: a hidden button matches the selector but cannot take focus.
-  var FOCUSABLE =
-    "a[href], button:not([disabled]), input:not([disabled]), " +
-    "select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
-
-  // The sheet covers the list but the page behind it is still focusable, so Tab
-  // has to cycle inside the sheet instead of walking into the scrim.
-  function trapFocus(event) {
-    var nodes = refs.detail.querySelectorAll(FOCUSABLE);
-    var visible = [];
-    for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i].getClientRects().length > 0) {
-        visible.push(nodes[i]);
-      }
-    }
-    if (visible.length === 0) {
-      return;
-    }
-    var first = visible[0];
-    var last = visible[visible.length - 1];
-    var active = document.activeElement;
-    if (!refs.detail.contains(active)) {
-      event.preventDefault();
-      first.focus();
-      return;
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   function onKeydown(event) {
     var key = event.key || "";
     if (key === "Tab" && refs && !refs.detail.hidden) {
-      trapFocus(event);
+      app.trapFocus(refs.detail, event);
       return;
     }
     if (key !== "Escape" && key !== "Esc") {
@@ -1577,8 +1686,23 @@
       if (title) {
         title.textContent = item.title || t("today.noTitle");
       }
-      setText(row, '[data-meta="time"]', dateTime(item.updatedAt));
+      setText(row, '[data-meta="time"]', time(item.updatedAt));
       setText(row, '[data-meta="code"]', item.code);
+    }
+  }
+
+  // Day labels are language-dependent, so a switch rewrites their text without
+  // rebuilding the list (focus and scroll stay where the reader left them).
+  function syncBandText() {
+    var bands = refs.list.querySelectorAll(".day-band");
+    for (var i = 0; i < bands.length; i++) {
+      var band = bands[i];
+      band.innerHTML = bandContentHTML(
+        band.getAttribute("data-day"),
+        Number(band.getAttribute("data-at")) || 0,
+        Number(band.getAttribute("data-count")) || 0,
+        Number(band.getAttribute("data-stars")) || 0
+      );
     }
   }
 
@@ -1608,6 +1732,7 @@
     renderStates();
     renderMore();
     syncRowText();
+    syncBandText();
     syncDetailText();
     // The field list is built from data, so an open sheet needs its keys and its
     // dates rewritten; the static labels are data-i18n nodes the shell updates.

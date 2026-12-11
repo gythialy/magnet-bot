@@ -74,8 +74,8 @@
   align-items: center;
 }
 
-/* The full text lives inside the sheet, so it scrolls with the sheet and never
-   gets its own scroll container (nested scrolling on a phone is a trap). */
+/* The notice body is the sheet's one scroller (base.css gives it that role);
+   the text never gets a second scroll container of its own. */
 #view-today .notice-body {
   padding: 0 16px;
 }
@@ -222,6 +222,40 @@
 #view-today .list-foot .btn-wide:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* The local-day band between groups. The server orders by its own day, so a
+   band can repeat a boundary the server drew differently; the device date is
+   what the reader recognises. */
+.day-band {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 10px 16px 6px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg);
+  font-size: 12px;
+  line-height: var(--lh-meta);
+  color: var(--muted);
+}
+
+.day-band-label {
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.day-band-sep {
+  color: var(--faint);
+}
+
+.day-band-count,
+.day-band-stars {
+  font-variant-numeric: tabular-nums;
+}
+
+.day-band-stars {
+  margin-left: auto;
+  color: var(--flag);
 }
 
 /* v5: the entry is a two-column row — title and meta on the left, one 44px

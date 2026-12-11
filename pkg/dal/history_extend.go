@@ -1,9 +1,11 @@
 package dal
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/gythialy/magnet/pkg/model"
+	"gorm.io/gen/field"
 	"gorm.io/gorm/clause"
 )
 
@@ -103,7 +105,18 @@ func (h *history) CountByUserId(userId int64) int64 {
 	return count
 }
 
-// SearchPaged returns one page of a user's notice history, newest first.
+// dayOrderSQL buckets rows by the calendar day the user saw; SQLite's date()
+// is UTC, so the local offset is added back before taking it.
+func dayOrderSQL(dialector string) string {
+	if dialector == "mysql" {
+		return "DATE(updated_at)"
+	}
+	_, offset := time.Now().Zone()
+	return fmt.Sprintf("date(updated_at, '%+d seconds')", offset)
+}
+
+// SearchPaged returns one page of a user's notice history: newest day first,
+// and within a day tender-code matches first, then newest.
 //
 // since is an optional lower bound on updated_at: nil means "no time limit",
 // which is how the Mini App asks for its "all" range. term is an optional
@@ -124,7 +137,11 @@ func (h *history) SearchPaged(userId int64, since *time.Time, term string, offse
 		query = query.Where(h.Title.Like("%" + term + "%"))
 	}
 
-	result, total, err := query.Order(h.UpdatedAt.Desc()).FindByPage(offset, limit)
+	// Server-side because paging is offset-based: a client sort would
+	// reshuffle on "load more". The day bucket keeps old stars in their day.
+	dayBucket := field.NewUnsafeFieldRaw(dayOrderSQL(h.UnderlyingDB().Name())).Desc()
+	result, total, err := query.Order(dayBucket, h.HasTenderCode.Desc(), h.UpdatedAt.Desc()).
+		FindByPage(offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -138,7 +155,8 @@ func (h *history) GetTodayByUserId(userId int64, page, pageSize int) ([]*model.H
 	query := h.Where(h.UserID.Eq(userId), h.UpdatedAt.Gte(startOfDay))
 
 	offset := (page - 1) * pageSize
-	result, total, err := query.Order(h.UpdatedAt.Desc()).FindByPage(offset, pageSize)
+	// Same order as SearchPaged so the bot's /today matches the Mini App.
+	result, total, err := query.Order(h.HasTenderCode.Desc(), h.UpdatedAt.Desc()).FindByPage(offset, pageSize)
 	if err != nil {
 		return nil, 0
 	}

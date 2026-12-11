@@ -44,6 +44,7 @@
     nextOffset: null,
     status: "idle",
     loaded: false,
+    everLoaded: false,
     seq: 0,
     total: 0,
     updatedAt: "",
@@ -105,6 +106,8 @@
     '<span data-slot="error-msg"></span>' +
     '<span class="sub" data-slot="error-sub" hidden></span>' +
     "</div>" +
+    '<button type="button" class="btn-ghost btn-sm" data-role="clear-search" hidden' +
+    ' data-i18n="common.clearSearch">' + esc(t("common.clearSearch")) + "</button>" +
     '<button type="button" class="btn-ghost btn-sm" data-role="retry"' +
     ' data-i18n="common.retry">' + esc(t("common.retry")) + "</button>" +
     "</div>" +
@@ -286,7 +289,9 @@
       return;
     }
 
-    var skeleton = state.status === "loading" && state.items.length === 0;
+    // Only the session's first load earns the skeleton; later searches keep
+    // the previous rows on screen, dimmed by aria-busy.
+    var skeleton = state.status === "loading" && !state.everLoaded && state.items.length === 0;
     var empty = state.status === "ready" && state.items.length === 0;
     var failed = state.status === "error";
 
@@ -317,6 +322,7 @@
         : "";
     els.errorSub.textContent = sub;
     els.errorSub.hidden = !sub;
+    els.clearSearch.hidden = !state.q;
   }
 
   function renderMore() {
@@ -327,8 +333,13 @@
     els.more.hidden = !hasMore;
     els.loadMore.disabled = state.status === "loading" || state.status === "error";
     els.loadMore.setAttribute("aria-busy", state.status === "loading" ? "true" : "false");
+    var remaining = Math.max(0, state.total - state.items.length);
     els.loadMore.textContent =
-      state.status === "loading" ? t("common.loading") : t("records.loadMore");
+      state.status === "loading"
+        ? t("common.loading")
+        : remaining > 0
+          ? t("common.loadMoreLeft", { n: num(remaining) })
+          : t("records.loadMore");
   }
 
   function render() {
@@ -468,6 +479,7 @@
     if (first) {
       first.focus({ preventScroll: true });
     }
+    core.setBackgroundInert(true, sheet.el);
   }
 
   function closeSheet() {
@@ -479,6 +491,7 @@
     sheet.el.hidden = true;
     els.scrim.hidden = true;
     document.body.classList.remove("is-sheet-open");
+    core.setBackgroundInert(false);
     sheet.item = null;
     sheet.lastFocus = null;
 
@@ -496,7 +509,7 @@
   // silent: a resume refresh re-reads the first page without blanking the rows
   // already on screen. It is never used for paged lists, because re-reading
   // page one would drop the pages the reader loaded after it.
-  function loadRecords(reset, silent) {
+  function loadRecords(reset, silent, keepRows) {
     if (!reset && state.nextOffset === null) {
       return Promise.resolve();
     }
@@ -510,11 +523,15 @@
     state.errorStatus = 0;
     if (!silent) {
       state.status = "loading";
-      if (reset) {
+      if (reset && !keepRows) {
         state.items = [];
         state.total = 0;
         state.nextOffset = null;
         renderList();
+      }
+      if (reset && keepRows) {
+        // A stale cursor must not offer another page of the old query.
+        state.nextOffset = null;
       }
       renderSub();
       renderStates();
@@ -536,6 +553,7 @@
         state.total = payload && typeof payload.total === "number" ? payload.total : state.items.length;
         state.nextOffset = nextOffsetOf(payload);
         state.loaded = true;
+        state.everLoaded = true;
         state.status = "ready";
         state.updatedAt = new Date().toISOString();
         render();
@@ -588,6 +606,10 @@
   }
 
   function onKeydown(event) {
+    if (event.key === "Tab" && sheet.el && !sheet.el.hidden) {
+      core.trapFocus(sheet.el, event);
+      return;
+    }
     if (event.key === "Escape") {
       closeSheet();
     }
@@ -616,9 +638,27 @@
       more: section.querySelector('[data-slot="more"]'),
       loadMore: section.querySelector('[data-role="load-more"]'),
       retry: section.querySelector('[data-role="retry"]'),
+      clearSearch: section.querySelector('[data-role="clear-search"]'),
       scrim: section.querySelector('[data-slot="scrim"]'),
       sheetClose: section.querySelector('[data-role="sheet-close"]'),
     };
+  }
+
+  // A search keeps the rows it is about to replace: the list is dimmed while
+  // the request runs, so the page never flashes empty between two queries.
+  function searchReload() {
+    var keep = state.items.length > 0;
+    if (keep) {
+      els.list.setAttribute("aria-busy", "true");
+    }
+    var request = loadRecords(true, false, keep);
+    var seq = state.seq;
+    request.then(function () {
+      // A newer search owns the list now; it still keeps the dim.
+      if (state.seq === seq) {
+        els.list.removeAttribute("aria-busy");
+      }
+    });
   }
 
   function bind() {
@@ -630,10 +670,15 @@
         return;
       }
       state.q = value;
-      loadRecords(true);
+      searchReload();
     }, SEARCH_DEBOUNCE_MS);
 
     els.search.addEventListener("input", runSearch);
+    els.clearSearch.addEventListener("click", function () {
+      state.q = "";
+      els.search.value = "";
+      searchReload();
+    });
     els.list.addEventListener("click", onListClick);
     els.loadMore.addEventListener("click", function () {
       if (state.status !== "loading") {
@@ -647,6 +692,9 @@
     els.sheetClose.addEventListener("click", closeSheet);
     els.scrim.addEventListener("click", closeSheet);
     document.addEventListener("keydown", onKeydown);
+    // The sheet is inside this view; a route change must close it so the
+    // background it marked inert is restored.
+    global.addEventListener("hashchange", closeSheet);
   }
 
   /* Language ------------------------------------------------------------- */

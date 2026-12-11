@@ -166,13 +166,13 @@
     }) +
     '<div data-slot="robar" hidden></div>' +
     '<div class="controls-band">' +
-    '<div class="segmented" role="group" data-slot="segmented" data-i18n-aria="aria.wordType" aria-label="' +
+    '<div class="segmented" role="radiogroup" data-slot="segmented" data-i18n-aria="aria.wordType" aria-label="' +
     esc(t("aria.wordType")) +
     '">' +
-    '<button type="button" data-type="keywords" data-i18n="lib.tabKeywords">' +
+    '<button type="button" role="radio" aria-checked="false" data-type="keywords" data-i18n="lib.tabKeywords">' +
     esc(t("lib.tabKeywords")) +
     "</button>" +
-    '<button type="button" data-type="alarms" data-i18n="lib.tabAlarms">' +
+    '<button type="button" role="radio" aria-checked="false" data-type="alarms" data-i18n="lib.tabAlarms">' +
     esc(t("lib.tabAlarms")) +
     "</button>" +
     "</div>" +
@@ -494,7 +494,7 @@
     Array.prototype.forEach.call(els.segmented.querySelectorAll("button[data-type]"), function (button) {
       var active = button.getAttribute("data-type") === state.type;
       button.classList.toggle("is-active", active);
-      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.setAttribute("aria-checked", active ? "true" : "false");
     });
     els.search.setAttribute("placeholder", t(meta().searchPh));
     els.search.setAttribute("aria-label", t(meta().searchPh));
@@ -664,6 +664,7 @@
     }
     var last = dialog.lastFocus;
     dialog = null;
+    core.setBackgroundInert(false);
     if (last && typeof last.focus === "function") {
       last.focus();
     }
@@ -779,6 +780,7 @@
     if (dialog.field && dialog.field.tagName === "TEXTAREA") {
       dialog.field.focus();
     }
+    core.setBackgroundInert(true, sheet);
   }
 
   function confirmDialog() {
@@ -811,6 +813,10 @@
       return;
     }
     var key = event.key || "";
+    if (key === "Tab") {
+      core.trapFocus(dialog.el, event);
+      return;
+    }
     if (key === "Escape" || key === "Esc") {
       event.preventDefault();
       closeDialog();
@@ -1268,6 +1274,9 @@
     });
 
     document.addEventListener("keydown", onDialogKeydown);
+    // The dialog is appended to <body>; leaving the page must not leave it
+    // floating over the next view with the shell inert.
+    global.addEventListener("hashchange", closeDialog);
   }
 
   function onLang() {
