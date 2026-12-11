@@ -62,10 +62,12 @@ func (wh *webhooker) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 func (wh *webhooker) deliver(req model.RequestInfo, data []byte) {
 	// Queue instead of dropping: a full pool is a busy machine, not a dead
 	// conversion, and the placeholder must not outlive a file that arrived.
+	timer := time.NewTimer(webhookDeliveryTimeout)
+	defer timer.Stop()
 	select {
 	case wh.sem <- struct{}{}:
 		defer func() { <-wh.sem }()
-	case <-time.After(webhookDeliveryTimeout):
+	case <-timer.C:
 		wh.ctx.Logger.Error().Int64("chatId", req.ChatId).Int("type", int(req.Type)).
 			Msg("webhook worker pool full, giving up delivery")
 		wh.editDeliveryFailure(req)
