@@ -122,6 +122,7 @@ type fakeGotenberg struct {
 	mu     sync.Mutex
 	urls   []string
 	files  []string
+	assets []map[string]string
 	status int
 	hooks  []string
 
@@ -146,26 +147,33 @@ func (f *fakeGotenberg) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The HTML form carries its document under the "files" field with the
-	// file name index.html, so read it back by file name instead of field.
+	// file name index.html, so read it back by file name instead of field;
+	// every other submitted file is a same-origin asset riding along.
 	index := ""
+	jobAssets := map[string]string{}
 	if err := r.ParseMultipartForm(1 << 20); err == nil && r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File["files"] {
-			if fh.Filename != "index.html" {
+			opened, openErr := fh.Open()
+			if openErr != nil {
 				continue
 			}
-			if opened, openErr := fh.Open(); openErr == nil {
-				if data, readErr := io.ReadAll(opened); readErr == nil {
-					index = string(data)
-				}
-				_ = opened.Close()
+			data, readErr := io.ReadAll(opened)
+			_ = opened.Close()
+			if readErr != nil {
+				continue
 			}
-			break
+			if fh.Filename == "index.html" {
+				index = string(data)
+			} else {
+				jobAssets[fh.Filename] = string(data)
+			}
 		}
 	}
 
 	f.mu.Lock()
 	f.urls = append(f.urls, r.FormValue("url"))
 	f.files = append(f.files, index)
+	f.assets = append(f.assets, jobAssets)
 	// The webhook target is a request header, not a form field.
 	f.hooks = append(f.hooks, r.Header.Get("Gotenberg-Webhook-Url"))
 	status := f.status
@@ -203,6 +211,15 @@ func (f *fakeGotenberg) submittedFiles() []string {
 	defer f.mu.Unlock()
 
 	return append([]string(nil), f.files...)
+}
+
+// submittedAssets returns the extra files (by submitted file name) of every
+// job, in order; the URL form carries none.
+func (f *fakeGotenberg) submittedAssets() []map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]map[string]string(nil), f.assets...)
 }
 
 // webhookURLs returns the callback URL of every submitted job. Its last path

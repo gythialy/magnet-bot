@@ -11,6 +11,7 @@ import (
 	"github.com/gythialy/magnet/pkg/dal"
 	"github.com/gythialy/magnet/pkg/model"
 	"github.com/gythialy/magnet/pkg/rule"
+	"github.com/gythialy/magnet/pkg/utils"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -497,11 +498,23 @@ func (r *InfoProcessor) recordKeywordMatches(projects []*Project) {
 }
 
 // fetchAttachmentPDF converts one complex-table notice. A normal page keeps
-// the URL conversion; only a login placeholder is replaced by the API body
-// already in hand, or by the cached one.
+// the URL conversion; a login-gated page is revealed from its own fetched
+// markup (the API body already in hand is only a fallback when the page
+// carries none) and submitted as HTML with its stylesheets attached, so
+// the attachment matches a plain URL conversion. A failed page fetch keeps
+// the historical URL conversion.
 func (r *InfoProcessor) fetchAttachmentPDF(ctx context.Context, project *Project) ([]byte, error) {
 	if body := r.ctx.loginGatedNoticeBody(project.Pageurl, project.Content, project.RawContent); body != "" {
-		return r.ctx.Gotenberg.FetchHTMLToPDF(ctx, wrapNoticeHTML(body, project.Title))
+		if parsed, parseErr := utils.ValidateNoticeURL(project.Pageurl, r.ctx.Config.MessageServerUrl); parseErr == nil {
+			if doc, err := fetchNoticePage(ctx, parsed, r.ctx.Config.MessageServerUrl); err == nil {
+				if pageHTML, assets, ok := revealLoginGatedPageHTML(ctx, doc, body, project.Pageurl, r.ctx.baseURL(), r.ctx.Logger); ok {
+					return r.ctx.Gotenberg.FetchHTMLToPDFWithAssets(ctx, pageHTML, assets)
+				}
+			} else {
+				r.ctx.Logger.Debug().Err(err).Str("url", project.Pageurl).Msg("fetch notice page for attachment failed; converting url")
+			}
+		}
+		r.ctx.Logger.Debug().Str("url", project.Pageurl).Msg("no revealed page for attachment; converting url")
 	}
 	return r.ctx.Gotenberg.FetchPDF(ctx, project.Pageurl)
 }

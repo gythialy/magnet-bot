@@ -48,6 +48,7 @@ var attachmentBackoff = []time.Duration{
 type pdfConverter interface {
 	FetchPDF(ctx context.Context, u string) ([]byte, error)
 	FetchHTMLToPDF(ctx context.Context, content string) ([]byte, error)
+	FetchHTMLToPDFWithAssets(ctx context.Context, content string, assets []noticeAsset) ([]byte, error)
 }
 
 type documentSender interface {
@@ -221,15 +222,23 @@ func (r *AttachmentRetrier) deliver(ctx context.Context, row *model.PendingAttac
 		Msg("resent notice pdf")
 }
 
-// fetchPendingPDF converts one pending notice. A cached body is used only
-// when the page itself is the login placeholder; checking it costs one fetch,
-// which is why this stays out of the normal path.
+// fetchPendingPDF converts one pending notice. The fetched page is
+// revealed from its own markup when it is login-gated; a cached body is
+// only a fallback for a page carrying none. The reveal fetch is also why
+// this stays out of the normal path's hot loop.
 func (r *AttachmentRetrier) fetchPendingPDF(ctx context.Context, row *model.PendingAttachment) ([]byte, error) {
 	if parsed, parseErr := url.Parse(row.URL); parseErr == nil && parsed.Host != "" {
 		if doc, err := fetchNoticePage(ctx, parsed, parsed.Host); err == nil && isLoginGatedNoticeBody(noticeBodyText(doc)) {
-			if body, lookupErr := dal.GetNoticeContent(row.URL); lookupErr == nil && body != nil && strings.TrimSpace(body.HTML) != "" {
-				return r.convert.FetchHTMLToPDF(ctx, wrapNoticeHTML(body.HTML, row.Title))
+			fallbackBody := ""
+			if !pageHasUsableNoticeBody(doc) {
+				if body, lookupErr := dal.GetNoticeContent(row.URL); lookupErr == nil && body != nil {
+					fallbackBody = body.HTML
+				}
 			}
+			if pageHTML, assets, ok := revealLoginGatedPageHTML(ctx, doc, fallbackBody, row.URL, "https://"+parsed.Host, r.logger); ok {
+				return r.convert.FetchHTMLToPDFWithAssets(ctx, pageHTML, assets)
+			}
+			r.logger.Debug().Str("url", row.URL).Msg("login-gated page not revealed; converting url")
 		}
 	}
 	return r.convert.FetchPDF(ctx, row.URL)
